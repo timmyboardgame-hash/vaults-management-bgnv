@@ -7,8 +7,11 @@ import org.springframework.http.HttpStatus;
  *
  * แอปฝั่ง boardgame ต้องเขียนเงื่อนไขจาก code ไม่ใช่จากข้อความ
  * เพราะข้อความไทยแก้คำได้ตลอด แต่ code เป็นสัญญา
+ *
+ * extends IllegalArgumentException — โค้ดเดิมที่ throw/คาดหวัง IllegalArgumentException
+ * (หน้า admin, test) ยังทำงานเหมือนเดิมเมื่อเปลี่ยนมาใช้ตัวนี้ ส่วน REST ได้ handler ที่เจาะจงกว่า
  */
-public class ApiCodeException extends RuntimeException {
+public class ApiCodeException extends IllegalArgumentException {
 
     private final String code;
     private final HttpStatus status;

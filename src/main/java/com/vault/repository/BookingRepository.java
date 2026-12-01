@@ -140,6 +140,20 @@ public interface BookingRepository extends JpaRepository<Booking, String> {
                                                               @Param("flagged") boolean flagged,
                                                               org.springframework.data.domain.Pageable pageable);
 
+    // GET /shops/{shopId}/bookings — ใบที่ทับช่วง [from, to) · รวมใบยกเลิกที่ถูก soft-delete
+    // anyStatus=true ข้ามเงื่อนไขสถานะ (IN กับ list ว่างใช้ไม่ได้ จึงส่ง flag แยก)
+    @Query("SELECT b FROM Booking b JOIN FETCH b.item JOIN FETCH b.agent a LEFT JOIN FETCH b.vault " +
+           "WHERE a.agentId = :shopId " +
+           "AND (b.deletedAt IS NULL OR b.bookingStatus = 'CANCELLED') " +
+           "AND (:anyStatus = true OR b.bookingStatus IN :statuses) " +
+           "AND b.bookingTimeStart < :to AND b.bookingTimeEnd > :from " +
+           "ORDER BY b.bookingTimeStart DESC")
+    List<Booking> findShopBookings(@Param("shopId") String shopId,
+                                   @Param("anyStatus") boolean anyStatus,
+                                   @Param("statuses") java.util.Collection<String> statuses,
+                                   @Param("from") java.time.LocalDateTime from,
+                                   @Param("to") java.time.LocalDateTime to);
+
     // เปิด timeline จากหน้าอื่น — รวม booking ที่ถูก soft-delete (ยกเลิก) · booking_id อาจซ้ำกับใบเก่าที่ลบแล้ว เอาใบล่าสุด
     @Query("SELECT b FROM Booking b JOIN FETCH b.item LEFT JOIN FETCH b.agent LEFT JOIN FETCH b.vault " +
            "WHERE b.bookingId = :bookingId ORDER BY b.createdAt DESC")

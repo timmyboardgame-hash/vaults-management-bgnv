@@ -17,6 +17,10 @@ public record BookingResponse(
     String slotId,
     String vaultId,
     String bookingStatus,
+    // มีค่าเฉพาะตอน FAILED — ข้อความ error จากตู้ · null ได้ถ้าตู้ไม่ได้ส่งเหตุผลมา
+    String failureReason,
+    // เวลาที่ใบเข้าสถานะปัจจุบัน (เช่น เวลาที่ลูกค้าหยิบของ ถ้า ACTIVE) · แอปใช้เทียบตอน poll
+    OffsetDateTime statusChangedAt,
     OffsetDateTime bookingTimeStart,
     OffsetDateTime bookingTimeEnd,
     String bookingName,

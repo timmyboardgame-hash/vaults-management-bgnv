@@ -1,6 +1,10 @@
 package com.vault.controller;
 
+import com.vault.dto.BookingEventResponse;
 import com.vault.dto.BookingResponse;
+import com.vault.exception.ApiCodeException;
+import org.springframework.format.annotation.DateTimeFormat;
+import java.time.OffsetDateTime;
 import com.vault.dto.CreateBookingRequest;
 import com.vault.dto.ExtendBookingRequest;
 import com.vault.dto.IotEventRequest;
@@ -41,12 +45,31 @@ public class BookingController {
         return ResponseEntity.ok(bookingService.getAllBookings());
     }
 
-    // GET /api/v1/bookings/{bookingId}
+    // GET /api/v1/bookings/{bookingId} — รวมใบที่ยกเลิกแล้ว
     @GetMapping("/bookings/{bookingId}")
     public ResponseEntity<?> getBooking(@PathVariable String bookingId) {
         return bookingService.getBooking(bookingId)
             .<ResponseEntity<?>>map(ResponseEntity::ok)
-            .orElse(ResponseEntity.status(404).body(Map.of("error", "Booking not found: " + bookingId)));
+            .orElseThrow(() -> ApiCodeException.notFound("BOOKING_NOT_FOUND",
+                "Booking not found: " + bookingId, "bookingId"));
+    }
+
+    // GET /api/v1/bookings/{bookingId}/events — timeline (ไม่มี PIN)
+    @GetMapping("/bookings/{bookingId}/events")
+    public ResponseEntity<List<BookingEventResponse>> getBookingEvents(@PathVariable String bookingId) {
+        return ResponseEntity.ok(bookingService.getBookingEvents(bookingId));
+    }
+
+    // GET /api/v1/shops/{shopId}/bookings?status=ACTIVE,OVERDUE&from=...&to=...
+    // status ส่งได้ทั้งแบบคั่นจุลภาคและแบบซ้ำ key · from/to เป็น ISO-8601 พร้อม offset
+    @GetMapping("/shops/{shopId}/bookings")
+    public ResponseEntity<List<BookingResponse>> getShopBookings(
+        @PathVariable String shopId,
+        @RequestParam(required = false) List<String> status,
+        @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) OffsetDateTime from,
+        @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) OffsetDateTime to
+    ) {
+        return ResponseEntity.ok(bookingService.findShopBookings(shopId, status, from, to));
     }
 
     // POST /api/v1/shops/{shopId}/bookings
@@ -71,7 +94,7 @@ public class BookingController {
     // DELETE /api/v1/bookings/{bookingId}  (soft delete + CANCELLED)
     @DeleteMapping("/bookings/{bookingId}")
     public ResponseEntity<BookingResponse> cancelBooking(@PathVariable String bookingId) {
-        return ResponseEntity.ok(bookingService.cancelBooking(bookingId));
+        return ResponseEntity.ok(bookingService.cancelBookingFromApi(bookingId));
     }
 
     // PATCH /api/v1/bookings/{bookingId}/iot-event — Lambda callback จาก IoT Rules
