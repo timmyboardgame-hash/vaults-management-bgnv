@@ -8,6 +8,7 @@ import com.vault.entity.Booking;
 import com.vault.entity.BookingStatusEvent;
 import com.vault.entity.Item;
 import com.vault.entity.VaultItem;
+import com.vault.exception.ApiCodeException;
 import com.vault.repository.AgentRepository;
 import com.vault.repository.BindingRepository;
 import com.vault.repository.BookingRepository;
@@ -40,6 +41,14 @@ public class BookingService {
     // ส่วน wrong_tag / force_unlock / lockdown_cleared เป็นเหตุการณ์รายครั้ง — เก็บทุกครั้งตามเดิม
     private static final java.util.Set<String> CONTINUOUS_ANOMALIES =
         java.util.Set.of("late_return", "lockdown_triggered");
+
+    /** ใบที่จบแล้ว — ห้าม event หรือคำสั่งใดเปลี่ยนต่อ */
+    private static final java.util.Set<String> TERMINAL_STATUSES =
+        java.util.Set.of("RETURNED", "CANCELLED", "FAILED", "EXPIRED");
+
+    /** สถานะที่แอปกรองได้ใน GET /shops/{shopId}/bookings */
+    public static final java.util.Set<String> ALL_STATUSES = java.util.Set.of(
+        "PENDING", "CONFIRMED", "ACTIVE", "OVERDUE", "RETURNED", "CANCELLED", "FAILED", "EXPIRED");
 
     private final BookingRepository            bookingRepository;
     private final BookingStatusEventRepository bookingStatusEventRepository;
@@ -86,13 +95,78 @@ public class BookingService {
     }
 
     public List<BookingResponse> getAllBookings() {
-        return bookingRepository.findAllByDeletedAtIsNullOrderByCreatedAtDesc()
-            .stream().map(this::toResponse).toList();
+        return toResponses(bookingRepository.findAllByDeletedAtIsNullOrderByCreatedAtDesc());
     }
 
     public List<BookingResponse> getBookingsByAgent(String agentId) {
-        return bookingRepository.findByAgentBusinessId(agentId)
-            .stream().map(this::toResponse).toList();
+        return toResponses(bookingRepository.findByAgentBusinessId(agentId));
+    }
+
+    /**
+     * booking ของร้าน กรองตามสถานะและช่วงเวลา — ให้แอปดึงไปแสดงหรือ poll สถานะ
+     *
+     * ช่วงเวลานับใบที่ "ทับ" กับช่วงที่ขอ (เริ่มก่อน to และจบหลัง from)
+     * ไม่ใช่เฉพาะใบที่เริ่มในช่วง — ไม่งั้นใบข้ามคืนหายจากหน้า "วันนี้"
+     * รวมใบที่ยกเลิกแล้วด้วย (ถูก soft-delete) แอปต้องเห็นว่าใบที่ตัวเองสร้างจบลงอย่างไร
+     */
+    public List<BookingResponse> findShopBookings(String shopId, java.util.Collection<String> statuses,
+                                                  java.time.OffsetDateTime from, java.time.OffsetDateTime to) {
+        agentRepository.findByAgentIdAndDeletedAtIsNull(shopId)
+            .orElseThrow(() -> ApiCodeException.notFound("SHOP_NOT_FOUND", "Shop not found: " + shopId, "shopId"));
+
+        java.util.Set<String> wanted = new java.util.LinkedHashSet<>();
+        if (statuses != null) {
+            for (String s : statuses) {
+                if (s == null || s.isBlank()) continue;
+                String up = s.trim().toUpperCase(java.util.Locale.ROOT);
+                if (!ALL_STATUSES.contains(up)) {
+                    throw ApiCodeException.badRequest("INVALID_STATUS",
+                        "Unknown booking status: " + s + " (allowed: " + String.join(", ", new java.util.TreeSet<>(ALL_STATUSES)) + ")",
+                        "status");
+                }
+                wanted.add(up);
+            }
+        }
+
+        // ไม่ส่งมา = ไม่จำกัด · ใช้ค่าสุดขอบแทน null เพราะ JPQL เทียบ null กับเวลาไม่ได้ตรงไปตรงมา
+        LocalDateTime fromLdt = from != null ? toBangkok(from) : LocalDateTime.of(1970, 1, 1, 0, 0);
+        LocalDateTime toLdt   = to   != null ? toBangkok(to)   : LocalDateTime.of(9999, 12, 31, 0, 0);
+        if (!toLdt.isAfter(fromLdt)) {
+            throw ApiCodeException.badRequest("INVALID_TIME_WINDOW",
+                "'to' must be after 'from': from=" + from + " to=" + to, "to");
+        }
+
+        return toResponses(bookingRepository.findShopBookings(
+            shopId, wanted.isEmpty(), wanted.isEmpty() ? List.of("-") : List.copyOf(wanted), fromLdt, toLdt));
+    }
+
+    /**
+     * timeline ของ booking ให้แอปดูว่าเกิดอะไรขึ้นเมื่อไร
+     * ตัด PIN ออกจาก note — ตอนสร้างใบเราบันทึก "PIN: xxxx" ไว้ให้ admin ดู แต่ไม่ควรวิ่งออกไปกับ API นี้
+     */
+    public List<com.vault.dto.BookingEventResponse> getBookingEvents(String bookingId) {
+        Booking booking = latestIncludingDeleted(bookingId).orElseThrow(() -> bookingNotFound(bookingId));
+        return bookingStatusEventRepository.findByBookingIdOrderByOccurredAtAsc(booking.getId()).stream()
+            .map(e -> new com.vault.dto.BookingEventResponse(
+                e.getStatus(), publicNote(e.getNote()), toOffset(e.getOccurredAt())))
+            .toList();
+    }
+
+    static String publicNote(String note) {
+        if (note == null) return null;
+        return note.startsWith("PIN:") ? null : note;
+    }
+
+    private Optional<Booking> latestIncludingDeleted(String bookingId) {
+        return bookingRepository.findAllByBookingIdIncludingDeleted(bookingId).stream().findFirst();
+    }
+
+    private static ApiCodeException bookingNotFound(String bookingId) {
+        return ApiCodeException.notFound("BOOKING_NOT_FOUND", "Booking not found: " + bookingId, "bookingId");
+    }
+
+    private static LocalDateTime toBangkok(java.time.OffsetDateTime t) {
+        return t.atZoneSameInstant(BANGKOK).toLocalDateTime();
     }
 
     public List<BookingResponse> searchBookings(String search, String status) {
@@ -105,12 +179,16 @@ public class BookingService {
             return b.getBookingId().toLowerCase().contains(q) ||
                    (b.getAgent() != null && b.getAgent().getAgentName() != null &&
                     b.getAgent().getAgentName().toLowerCase().contains(q));
-        }).map(this::toResponse).toList();
+        }).collect(java.util.stream.Collectors.collectingAndThen(
+            java.util.stream.Collectors.toList(), this::toResponses));
     }
 
+    /**
+     * รวมใบที่ยกเลิกแล้ว (soft-delete) — แอป poll สถานะอยู่ ถ้าใบหายเป็น 404 ทันทีที่ยกเลิก
+     * แอปแยกไม่ออกว่ายกเลิกสำเร็จหรือพิมพ์เลขผิด · bookingId ซ้ำกับใบเก่าที่ลบแล้วได้ เอาใบล่าสุด
+     */
     public Optional<BookingResponse> getBooking(String bookingId) {
-        return bookingRepository.findByBookingIdAndDeletedAtIsNull(bookingId)
-            .map(this::toResponse);
+        return latestIncludingDeleted(bookingId).map(this::toResponse);
     }
 
     @Transactional
@@ -125,7 +203,8 @@ public class BookingService {
                 req.bookingId() != null && !req.bookingId().isBlank() ? "from caller" : "generated");
 
         if (bookingRepository.existsByBookingIdAndDeletedAtIsNull(bookingId)) {
-            throw new IllegalArgumentException("Booking ID already exists: " + bookingId);
+            throw ApiCodeException.conflict("BOOKING_ID_EXISTS",
+                "Booking ID already exists: " + bookingId, "bookingId");
         }
 
         // แปลง OffsetDateTime → LocalDateTime (เก็บเป็น Bangkok time ใน DB)
@@ -138,14 +217,15 @@ public class BookingService {
         requireQrTokenNotInUse(qrToken);
 
         Agent agent = agentRepository.findByAgentIdAndDeletedAtIsNull(agentId)
-            .orElseThrow(() -> new IllegalArgumentException("Agent not found: " + agentId));
+            .orElseThrow(() -> ApiCodeException.notFound("SHOP_NOT_FOUND",
+                "Agent not found: " + agentId, "shopId"));
 
         // serial คือ identity ของกล่อง — resolve ด้วย serial เป็นหลัก
         // itemId เป็น soft check: ถ้าไม่ตรงกับ item จริงของกล่อง แค่ log warning แล้วใช้ item จริงแทน
         String serial = req.serialNumber().trim();
         VaultItem vaultItem = vaultItemRepository.findActiveBySerial(serial)
-            .orElseThrow(() -> new IllegalArgumentException(
-                "Item copy not found in any vault: serial=" + serial));
+            .orElseThrow(() -> ApiCodeException.notFound("COPY_NOT_FOUND",
+                "Item copy not found in any vault: serial=" + serial, "serialNumber"));
 
         Item item = vaultItem.getItem();
         if (!item.getItemId().equals(req.itemId())) {
@@ -160,15 +240,15 @@ public class BookingService {
         // กล่องที่ร้านลงทะเบียนไว้แต่ยังไม่ได้เอาเข้าตู้ — จองไม่ได้ และต้องบอกให้ชัด
         // ไม่ใช่ปล่อยให้ระเบิดเป็น NPE ตรง getVault() ให้คนเรียก API เดาเอง
         if (!vaultItem.isInVault()) {
-            throw new IllegalArgumentException(
-                "Item copy is not in a vault yet: serial=" + serial);
+            throw ApiCodeException.conflict("COPY_NOT_IN_VAULT",
+                "Item copy is not in a vault yet: serial=" + serial, "serialNumber");
         }
 
         String vaultId = vaultItem.getVault().getVaultId();
         String thingName = vaultItem.getVault().effectiveThingName();
         bindingRepository.findActiveByAgentAndVault(agentId, vaultId)
-            .orElseThrow(() -> new IllegalArgumentException(
-                "Agent " + agentId + " is not bound to vault " + vaultId));
+            .orElseThrow(() -> ApiCodeException.conflict("VAULT_NOT_BOUND_TO_SHOP",
+                "Agent " + agentId + " is not bound to vault " + vaultId, null));
 
         boolean session = sessionItemIds.contains(item.getItemId());
         if (session) {
@@ -233,12 +313,13 @@ public class BookingService {
     public BookingResponse extendBooking(String bookingId, java.time.OffsetDateTime validUntil) {
         log.info("[BOOKING] Extending booking={} until={}", bookingId, validUntil);
         Booking booking = bookingRepository.findByBookingIdAndDeletedAtIsNull(bookingId)
-            .orElseThrow(() -> new IllegalArgumentException("Booking not found: " + bookingId));
+            .orElseThrow(() -> bookingNotFound(bookingId));
 
         String status = booking.getBookingStatus();
         if ("RETURNED".equals(status) || "CANCELLED".equals(status)
                 || "FAILED".equals(status) || "EXPIRED".equals(status)) {
-            throw new IllegalArgumentException("Cannot extend booking in status: " + status);
+            throw ApiCodeException.conflict("BOOKING_FINISHED",
+                "Cannot extend booking in status: " + status, null);
         }
 
         LocalDateTime newEnd = validUntil.atZoneSameInstant(BANGKOK).toLocalDateTime();
@@ -253,10 +334,11 @@ public class BookingService {
                 .filter(other -> !other.getId().equals(booking.getId()))
                 .findFirst()
                 .ifPresent(other -> {
-                    throw new IllegalArgumentException(
+                    throw ApiCodeException.conflict("COPY_ALREADY_BOOKED",
                         "Cannot extend into another booking: serial=" + booking.getSerialNumber()
                             + " by " + other.getBookingId()
-                            + " (" + other.getBookingTimeStart() + " to " + other.getBookingTimeEnd() + ")");
+                            + " (" + other.getBookingTimeStart() + " to " + other.getBookingTimeEnd() + ")",
+                        "validUntil");
                 });
         }
 
@@ -276,11 +358,44 @@ public class BookingService {
         return toResponse(saved);
     }
 
+    /**
+     * ยกเลิกจากหน้า admin — ยกเลิกใบเกมปกติที่ลูกค้าถือของอยู่ได้
+     * (เช่น ลูกค้าแจ้งของหาย admin ต้องปิดใบเอง) · ใบที่จบแล้วยังห้ามเหมือนกัน
+     */
     @Transactional
     public BookingResponse cancelBooking(String bookingId) {
+        return cancel(bookingId, true);
+    }
+
+    /**
+     * ยกเลิกจาก REST API (แอป) — ใบเกมปกติที่ลูกค้าหยิบของไปแล้วยกเลิกไม่ได้
+     *
+     * เดิมยกเลิกได้ทุกสถานะ ใบ ACTIVE ที่ถูกยกเลิกจะหลุดจากด่านกันจองซ้อน
+     * ระบบเลยเชื่อว่ากล่องกลับเข้าตู้แล้ว ทั้งที่ยังอยู่กับลูกค้า แล้วออก PIN ให้คนถัดไปมาเปิดตู้เจอช่องว่าง
+     * session ยังจบรอบได้ตามเดิม — ตู้ได้ booking/end แล้วรับคืนของต่อเอง
+     */
+    @Transactional
+    public BookingResponse cancelBookingFromApi(String bookingId) {
+        return cancel(bookingId, false);
+    }
+
+    private BookingResponse cancel(String bookingId, boolean allowItemOut) {
         log.info("[BOOKING] Cancelling booking={}", bookingId);
         Booking booking = bookingRepository.findByBookingIdAndDeletedAtIsNull(bookingId)
-            .orElseThrow(() -> new IllegalArgumentException("Booking not found: " + bookingId));
+            .orElseThrow(() -> bookingNotFound(bookingId));
+
+        String current = booking.getBookingStatus();
+        // session ที่ยกเลิกแล้วไม่ถูก soft-delete จึงยังหาเจอ — ต้องกันตรงนี้ ไม่งั้นสั่ง booking/end ซ้ำ
+        if (TERMINAL_STATUSES.contains(current)) {
+            throw ApiCodeException.conflict("BOOKING_FINISHED",
+                "Cannot cancel booking in status: " + current, null);
+        }
+        if (!allowItemOut && !isSessionBooking(booking)
+                && ("ACTIVE".equals(current) || "OVERDUE".equals(current))) {
+            throw ApiCodeException.conflict("BOOKING_ITEM_OUT",
+                "Cannot cancel booking while the item is out: status=" + current
+                    + " serial=" + booking.getSerialNumber(), null);
+        }
 
         // Publish MQTT cancel ไปยัง kiosk — DB update ก่อนเสมอ ไม่รอ device ตอบ
         String requestId = UUID.randomUUID().toString();
@@ -541,11 +656,12 @@ public class BookingService {
      */
     private void requireValidWindow(LocalDateTime start, LocalDateTime end) {
         if (!end.isAfter(start)) {
-            throw new IllegalArgumentException(
-                "bookingTimeEnd must be after bookingTimeStart: start=" + start + " end=" + end);
+            throw ApiCodeException.badRequest("INVALID_TIME_WINDOW",
+                "bookingTimeEnd must be after bookingTimeStart: start=" + start + " end=" + end, "bookingTimeEnd");
         }
         if (!end.isAfter(LocalDateTime.now(BANGKOK))) {
-            throw new IllegalArgumentException("bookingTimeEnd is already in the past: end=" + end);
+            throw ApiCodeException.badRequest("INVALID_TIME_WINDOW",
+                "bookingTimeEnd is already in the past: end=" + end, "bookingTimeEnd");
         }
     }
 
@@ -558,8 +674,8 @@ public class BookingService {
     private void requireQrTokenNotInUse(String qrToken) {
         if (qrToken == null) return;
         bookingRepository.findOpenByQrToken(qrToken).stream().findFirst().ifPresent(other -> {
-            throw new IllegalArgumentException(
-                "QR token already in use by booking " + other.getBookingId());
+            throw ApiCodeException.conflict("QR_TOKEN_IN_USE",
+                "QR token already in use by booking " + other.getBookingId(), "qrToken");
         });
     }
 
@@ -577,9 +693,9 @@ public class BookingService {
         String reason = "OVERDUE".equals(blocking.getBookingStatus())
             ? "copy not returned yet"
             : blocking.getBookingTimeStart() + " to " + blocking.getBookingTimeEnd();
-        throw new IllegalArgumentException(
+        throw ApiCodeException.conflict("COPY_ALREADY_BOOKED",
             "Copy already booked: serial=" + serial
-                + " by " + blocking.getBookingId() + " (" + reason + ")");
+                + " by " + blocking.getBookingId() + " (" + reason + ")", "serialNumber");
     }
 
     /**
@@ -596,9 +712,9 @@ public class BookingService {
 
         for (Booking openSession : bookingRepository.findOpenByVaultAndItemIds(vaultId, sessionItemIds)) {
             if (outstandingEpcsOf(openSession).contains(epc)) {
-                throw new IllegalArgumentException(
+                throw ApiCodeException.conflict("COPY_ALREADY_BOOKED",
                     "Copy is currently out on session " + openSession.getBookingId()
-                        + ": serial=" + copy.getSerialNumber());
+                        + ": serial=" + copy.getSerialNumber(), "serialNumber");
             }
         }
     }
@@ -652,6 +768,44 @@ public class BookingService {
     }
 
     private BookingResponse toResponse(Booking b) {
+        return toResponses(List.of(b)).get(0);
+    }
+
+    /** โหลด timeline ของทั้งชุดในคำสั่งเดียว แล้วแปลง — กัน N+1 ตอนดึงรายการ */
+    private List<BookingResponse> toResponses(List<Booking> list) {
+        if (list.isEmpty()) return List.of();
+        List<String> ids = list.stream().map(Booking::getId).filter(java.util.Objects::nonNull).toList();
+        java.util.Map<String, List<BookingStatusEvent>> eventsByBooking = ids.isEmpty()
+            ? java.util.Map.of()
+            : bookingStatusEventRepository.findByBookingIds(ids).stream()
+                .collect(java.util.stream.Collectors.groupingBy(e -> e.getBooking().getId()));
+        return list.stream()
+            // id เป็น null ได้ (ใบที่ยังไม่ถูก save) — Map.of() ไม่รับ key null
+            .map(b -> toResponse(b, b.getId() == null ? List.of()
+                : eventsByBooking.getOrDefault(b.getId(), List.of())))
+            .toList();
+    }
+
+    /**
+     * เวลาที่เข้าสถานะปัจจุบัน = event ล่าสุดที่ status ตรงกับสถานะใบ
+     * (timeline มี event อื่นปนด้วย เช่น MOVE:, ANOMALY:, LATE_EVENT: ซึ่งไม่ได้เปลี่ยนสถานะ)
+     */
+    static BookingStatusEvent latestEventFor(String status, List<BookingStatusEvent> events) {
+        BookingStatusEvent found = null;
+        for (BookingStatusEvent e : events) {
+            if (status != null && status.equals(e.getStatus())
+                    && (found == null || !e.getOccurredAt().isBefore(found.getOccurredAt()))) {
+                found = e;
+            }
+        }
+        return found;
+    }
+
+    private BookingResponse toResponse(Booking b, List<BookingStatusEvent> events) {
+        BookingStatusEvent entered = latestEventFor(b.getBookingStatus(), events);
+        // FAILED: note ของ event คือ error ที่ตู้ส่งมา (ถ้าตู้ส่ง) — ตอนนี้ตู้ยังไม่ส่งเหตุผลทุกกรณี อาจเป็น null
+        String failureReason = "FAILED".equals(b.getBookingStatus()) && entered != null
+            ? publicNote(entered.getNote()) : null;
         return new BookingResponse(
             b.getBookingId(),
             b.getAgent().getAgentId(),
@@ -662,6 +816,8 @@ public class BookingService {
             b.getSlotId(),
             b.getVault() != null ? b.getVault().getVaultId() : null,
             b.getBookingStatus(),
+            failureReason,
+            entered != null ? toOffset(entered.getOccurredAt()) : null,
             toOffset(b.getBookingTimeStart()),
             toOffset(b.getBookingTimeEnd()),
             b.getBookingName(),

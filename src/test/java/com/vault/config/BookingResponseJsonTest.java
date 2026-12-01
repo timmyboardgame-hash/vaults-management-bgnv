@@ -25,7 +25,7 @@ class BookingResponseJsonTest {
         BookingResponse r = new BookingResponse(
                 "BK20300115160000000", "shop-1", "ร้านทดสอบ",
                 "NOVA-EVENT-002", "Nova", "โนวา", null, "vault-screenless-002",
-                "PENDING", t, t.plusHours(2), "walk-in", "2030-01-15", "322619",
+                "PENDING", null, t, t, t.plusHours(2), "walk-in", "2030-01-15", "322619",
                 "NFC-04332A7AD42A81", "b1154b4e-379e-4326-a56f-9609296441a9", t);
         return mapper.readTree(mapper.writeValueAsString(r));
     }
@@ -47,7 +47,7 @@ class BookingResponseJsonTest {
 
         assertThat(names).containsExactly(
                 "bookingId", "agentId", "agentName", "itemId", "itemNameEn", "itemNameTh",
-                "slotId", "vaultId", "bookingStatus", "bookingTimeStart", "bookingTimeEnd",
+                "slotId", "vaultId", "bookingStatus", "failureReason", "statusChangedAt", "bookingTimeStart", "bookingTimeEnd",
                 "bookingName", "bookingDate", "pin", "serialNumber", "qrToken", "createdAt");
     }
 }

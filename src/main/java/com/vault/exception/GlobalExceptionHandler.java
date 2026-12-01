@@ -24,6 +24,8 @@ public class GlobalExceptionHandler {
         Map<String, Object> body = new java.util.LinkedHashMap<>();
         body.put("code", e.getCode());
         body.put("message", e.getMessage());
+        // key เดิมของ error ที่ไม่มี code — แอปที่อ่าน "error" อยู่ยังได้ข้อความเหมือนเดิม
+        body.put("error", e.getMessage());
         if (e.getField() != null) {
             body.put("field", e.getField());
         }
@@ -47,6 +49,16 @@ public class GlobalExceptionHandler {
             ));
         log.warn("[API] Validation failed: {}", errors);
         return ResponseEntity.badRequest().body(Map.of("error", "Validation failed", "fields", errors));
+    }
+
+    // query/path parameter แปลงเป็นชนิดที่ต้องการไม่ได้ — เช่น from=2026-11-20T00:00:00+07:00 ที่ไม่ได้ encode
+    // เครื่องหมาย + ถูกอ่านเป็นช่องว่าง เดิมหลุดไปเป็น 500 ทั้งที่เป็นความผิดของ request
+    @ExceptionHandler(org.springframework.web.method.annotation.MethodArgumentTypeMismatchException.class)
+    public ResponseEntity<Map<String, Object>> handleTypeMismatch(
+            org.springframework.web.method.annotation.MethodArgumentTypeMismatchException e) {
+        String message = "Invalid value for '" + e.getName() + "': " + e.getValue()
+            + " (date-times must be ISO-8601 with offset; encode '+' as %2B)";
+        return handleApiCode(ApiCodeException.badRequest("INVALID_PARAMETER", message, e.getName()));
     }
 
     // error ที่ไม่คาดคิด (bug/NPE/DB) — log พร้อม stack trace เต็ม เพื่อตามสาเหตุจาก log ได้
