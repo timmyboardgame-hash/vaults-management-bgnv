@@ -213,7 +213,7 @@ public class BindingService {
 
         mine.forEach(this::close);
         List<String> cancelled = open.stream().map(Booking::getBookingId).toList();
-        cancelled.forEach(id -> bookingService.cancelBecauseVaultUnbound(id, vaultId));
+        cancelled.forEach(id -> bookingService.cancelWithReason(id, "Shop unbound from vault " + vaultId));
         log.info("[BINDING] Shop {} unbound from vault {} (API), cancelled={}", shopId, vaultId, cancelled);
         return new UnbindVaultResponse(shopId, vaultId, cancelled);
     }

@@ -379,10 +379,10 @@ public class BookingService {
         return cancel(bookingId, false, null);
     }
 
-    /** ยกเลิกเพราะร้านถูกถอดออกจากตู้ — เหตุผลลง timeline ไม่งั้นลูกค้าถามแล้วไม่มีใครตอบได้ว่าทำไมใบหาย */
+    /** ยกเลิกเพราะร้านถูกถอดจากตู้หรือปิดร้าน — เหตุผลลง timeline ไม่งั้นลูกค้าถามแล้วไม่มีใครตอบได้ว่าทำไมใบหาย */
     @Transactional
-    public BookingResponse cancelBecauseVaultUnbound(String bookingId, String vaultId) {
-        return cancel(bookingId, false, "Shop unbound from vault " + vaultId);
+    public BookingResponse cancelWithReason(String bookingId, String reason) {
+        return cancel(bookingId, false, reason);
     }
 
     private BookingResponse cancel(String bookingId, boolean allowItemOut, String reason) {
