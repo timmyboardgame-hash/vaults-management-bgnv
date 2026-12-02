@@ -98,13 +98,13 @@ public class ShopClosingService {
      */
     private List<LeftCopy> deactivateCopies(String shopId, List<String> vaultIds) {
         Map<String, VaultItem> mine = new LinkedHashMap<>();
-        copies.findByOwner(shopId).forEach(c -> mine.put(c.getId(), c));
+        copies.findByOwner(shopId).stream().filter(this::isGameCopy).forEach(c -> mine.put(c.getId(), c));
         for (String vaultId : vaultIds) {
             boolean shared = bindings.findActiveByVaultId(vaultId).stream()
                     .anyMatch(b -> b.getAgent().getDeletedAt() == null && !shopId.equals(b.getAgent().getAgentId()));
             if (shared) continue;
             copies.findByVaultId(vaultId).stream()
-                    .filter(c -> c.getOwnerAgent() == null && !sessionItemIds.contains(c.getItem().getItemId()))
+                    .filter(c -> c.getOwnerAgent() == null && isGameCopy(c))
                     .forEach(c -> mine.put(c.getId(), c));
         }
         mine.values().forEach(c -> {
@@ -115,5 +115,10 @@ public class ShopClosingService {
                 .filter(VaultItem::isInVault)
                 .map(c -> new LeftCopy(c.getSerialNumber(), c.getVault().getVaultId()))
                 .toList();
+    }
+
+    /** บัตรเหมาเป็นของประจำตู้ แม้ร้านจะเป็นคนลงทะเบียน — ร้านถัดไปต้องใช้ต่อได้ */
+    private boolean isGameCopy(VaultItem c) {
+        return !sessionItemIds.contains(c.getItem().getItemId());
     }
 }

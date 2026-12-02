@@ -372,7 +372,7 @@ public class BookingService {
      *
      * เดิมยกเลิกได้ทุกสถานะ ใบ ACTIVE ที่ถูกยกเลิกจะหลุดจากด่านกันจองซ้อน
      * ระบบเลยเชื่อว่ากล่องกลับเข้าตู้แล้ว ทั้งที่ยังอยู่กับลูกค้า แล้วออก PIN ให้คนถัดไปมาเปิดตู้เจอช่องว่าง
-     * session ยังจบรอบได้ตามเดิม — ตู้ได้ booking/end แล้วรับคืนของต่อเอง
+     * session ยังจบรอบได้ — ตู้ได้ booking/end แล้วรับคืนของต่อเอง · ถ้าของยังไม่ครบใบจะเป็น OVERDUE (ดู cancel)
      */
     @Transactional
     public BookingResponse cancelBookingFromApi(String bookingId) {
@@ -403,9 +403,16 @@ public class BookingService {
                     + " serial=" + booking.getSerialNumber(), null);
         }
 
+        boolean session = isSessionBooking(booking);
+        java.util.Set<String> outstanding = session ? outstandingEpcsOf(booking) : java.util.Set.of();
+        boolean alreadyEnded = "OVERDUE".equals(current);
+        if (!allowItemOut && alreadyEnded && !outstanding.isEmpty()) {
+            throw ApiCodeException.conflict("BOOKING_ITEM_OUT",
+                "Session already ended, waiting for items: epc=" + String.join(", ", outstanding), null);
+        }
+
         // Publish MQTT cancel ไปยัง kiosk — DB update ก่อนเสมอ ไม่รอ device ตอบ
         String requestId = UUID.randomUUID().toString();
-        boolean session = isSessionBooking(booking);
         if (booking.getVault() != null) {
             if (session) {
                 // Event booking ใช้ cmd/booking/end ตาม device contract —
@@ -418,6 +425,17 @@ public class BookingService {
             }
         } else {
             log.warn("[BOOKING] No vault on booking={} — skipping MQTT cancel", bookingId);
+        }
+
+        // จบรอบทั้งที่ของยังไม่ครบ → OVERDUE จนกว่าจะคืน เหมือนตอนหมดเวลา (closeExpiredSession)
+        // ถ้าเป็น CANCELLED กล่องที่ลูกค้าถืออยู่หลุดทุกด่าน: จองซ้อนได้ ถอดตู้ได้ ปิดร้านได้
+        // admin กดซ้ำตอน OVERDUE = ยืนยันว่าของหาย ปิดเป็น CANCELLED ได้
+        if (!outstanding.isEmpty() && !alreadyEnded) {
+            booking.setBookingStatus("OVERDUE");
+            Booking saved = bookingRepository.save(booking);
+            recordStatusEvent(saved, "OVERDUE", "Session ended early — waiting for items: " + String.join(", ", outstanding));
+            log.warn("[BOOKING] Session booking={} ended early with items out: {}", bookingId, outstanding);
+            return toResponse(saved);
         }
 
         booking.setBookingStatus("CANCELLED");
