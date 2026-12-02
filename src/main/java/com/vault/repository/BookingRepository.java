@@ -140,6 +140,12 @@ public interface BookingRepository extends JpaRepository<Booking, String> {
                                                               @Param("flagged") boolean flagged,
                                                               org.springframework.data.domain.Pageable pageable);
 
+    /** ใบที่ยังไม่จบของร้านหนึ่งในตู้หนึ่ง — ใช้ตัดสินว่าถอดร้านออกจากตู้ได้ไหม และต้องยกเลิกใบไหน */
+    @Query("SELECT b FROM Booking b JOIN FETCH b.item WHERE b.agent.agentId = :shopId AND b.vault.vaultId = :vaultId " +
+           "AND b.bookingStatus NOT IN ('RETURNED','CANCELLED','FAILED','EXPIRED') AND b.deletedAt IS NULL " +
+           "ORDER BY b.bookingTimeStart")
+    List<Booking> findOpenByShopAndVault(@Param("shopId") String shopId, @Param("vaultId") String vaultId);
+
     // GET /shops/{shopId}/bookings — ใบที่ทับช่วง [from, to) · รวมใบยกเลิกที่ถูก soft-delete
     // anyStatus=true ข้ามเงื่อนไขสถานะ (IN กับ list ว่างใช้ไม่ได้ จึงส่ง flag แยก)
     @Query("SELECT b FROM Booking b JOIN FETCH b.item JOIN FETCH b.agent a LEFT JOIN FETCH b.vault " +

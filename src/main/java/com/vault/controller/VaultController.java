@@ -6,6 +6,9 @@ import com.vault.dto.ForceUnlockRequest;
 import com.vault.dto.StatusReportRequest;
 import com.vault.dto.SystemEventRequest;
 import com.vault.dto.VaultResponse;
+import com.vault.dto.VaultUsageResponse;
+import com.vault.exception.ApiCodeException;
+import com.vault.service.BindingService;
 import com.vault.service.VaultEventService;
 import com.vault.service.VaultService;
 import com.vault.service.VaultStatusService;
@@ -28,27 +31,30 @@ public class VaultController {
     private final VaultService vaultService;
     private final VaultEventService vaultEventService;
     private final VaultStatusService vaultStatusService;
+    private final BindingService bindingService;
 
     @Value("${iot.callback.secret:dev-iot-secret}")
     private String iotCallbackSecret;
 
     public VaultController(VaultService vaultService, VaultEventService vaultEventService,
-                           VaultStatusService vaultStatusService) {
+                           VaultStatusService vaultStatusService, BindingService bindingService) {
         this.vaultService = vaultService;
         this.vaultEventService = vaultEventService;
         this.vaultStatusService = vaultStatusService;
+        this.bindingService = bindingService;
     }
 
+    // GET /api/v1/vaults?usage=AVAILABLE — ตู้ที่ยังไม่ผูกร้านไหน ให้แอปเลือกไปผูก
     @GetMapping
-    public ResponseEntity<List<VaultResponse>> list() {
-        return ResponseEntity.ok(vaultService.listVaults());
+    public ResponseEntity<List<VaultUsageResponse>> list(@RequestParam(required = false) String usage) {
+        return ResponseEntity.ok(bindingService.listVaults(usage));
     }
 
     @GetMapping("/{vaultId}")
-    public ResponseEntity<VaultResponse> get(@PathVariable String vaultId) {
-        return vaultService.getVault(vaultId)
+    public ResponseEntity<VaultUsageResponse> get(@PathVariable String vaultId) {
+        return bindingService.getVault(vaultId)
             .map(ResponseEntity::ok)
-            .orElse(ResponseEntity.notFound().build());
+            .orElseThrow(() -> ApiCodeException.notFound("VAULT_NOT_FOUND", "Vault not found: " + vaultId, "vaultId"));
     }
 
     @PostMapping

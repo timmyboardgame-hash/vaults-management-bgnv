@@ -68,6 +68,7 @@
                     <button class="btn-close" @click="showCreate = false"></button>
                 </div>
                 <form hx-post="/bindings"
+                      hx-on::response-error="alert(event.detail.xhr.responseText)"
                       hx-on::after-request="if(event.detail.successful) showCreate = false">
                     <div class="modal-body">
                         <div class="mb-3">

@@ -20,4 +20,8 @@ public interface BindingRepository extends JpaRepository<Binding, String> {
     Optional<Binding> findActiveByAgentAndVault(@Param("agentId") String agentId, @Param("vaultId") String vaultId);
 
     List<Binding> findAllByDeletedAtIsNullOrderByCreatedAtDesc();
+
+    /** ทุก binding ที่ตู้นี้เคยมี รวมที่ถอดไปแล้ว ใหม่สุดก่อน — ใช้อนุมานว่ากล่องที่ไม่มีเจ้าของเป็นของร้านไหน */
+    @Query("SELECT b FROM Binding b WHERE b.vault.vaultId = :vaultId ORDER BY b.createdAt DESC")
+    List<Binding> findHistoryByVaultId(@Param("vaultId") String vaultId);
 }
