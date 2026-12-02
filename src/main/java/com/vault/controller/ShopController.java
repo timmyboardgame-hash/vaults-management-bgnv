@@ -1,5 +1,6 @@
 package com.vault.controller;
 
+import com.vault.dto.CloseShopResponse;
 import com.vault.dto.CreateShopRequest;
 import com.vault.dto.ShopResponse;
 import com.vault.dto.UnbindVaultResponse;
@@ -7,6 +8,7 @@ import com.vault.dto.UpdateShopRequest;
 import com.vault.dto.VaultUsageResponse;
 import com.vault.service.AgentService;
 import com.vault.service.BindingService;
+import com.vault.service.ShopClosingService;
 import jakarta.validation.Valid;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -25,10 +27,13 @@ public class ShopController {
 
     private final AgentService agentService;
     private final BindingService bindingService;
+    private final ShopClosingService shopClosingService;
 
-    public ShopController(AgentService agentService, BindingService bindingService) {
+    public ShopController(AgentService agentService, BindingService bindingService,
+                          ShopClosingService shopClosingService) {
         this.agentService = agentService;
         this.bindingService = bindingService;
+        this.shopClosingService = shopClosingService;
     }
 
     @GetMapping("/{shopId}")
@@ -44,6 +49,12 @@ public class ShopController {
     @PutMapping("/{shopId}")
     public ShopResponse update(@PathVariable String shopId, @Valid @RequestBody UpdateShopRequest req) {
         return agentService.updateShop(shopId, req);
+    }
+
+    /** ปิดร้าน — 409 SHOP_HAS_ITEMS_OUT ถ้าลูกค้ายังถือของอยู่ */
+    @DeleteMapping("/{shopId}")
+    public CloseShopResponse close(@PathVariable String shopId) {
+        return shopClosingService.close(shopId);
     }
 
     @GetMapping("/{shopId}/vaults")

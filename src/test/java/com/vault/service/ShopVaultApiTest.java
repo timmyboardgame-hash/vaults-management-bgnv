@@ -41,6 +41,7 @@ import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -80,6 +81,8 @@ class ShopVaultApiTest {
     private final IotSpy iot = new IotSpy();
     private AgentService shops;
     private BindingService service;
+    private ShopClosingService closing;
+    private BookingService booking;
     private MockMvc mvc;
     private Agent a, b;
     private Vault vault;
@@ -87,11 +90,13 @@ class ShopVaultApiTest {
 
     @BeforeEach
     void setUp() {
-        BookingService booking = new BookingService(bookings, events, agents, copies, bindings, iot,
+        booking = new BookingService(bookings, events, agents, copies, bindings, iot,
                 new BookingIdGenerator(bookings), List.of(SESSION));
         shops = new AgentService(agents);
         service = new BindingService(bindings, agents, vaults, copies, bookings, booking, List.of(SESSION));
-        mvc = MockMvcBuilders.standaloneSetup(new ShopController(shops, service))
+        closing = new ShopClosingService(agents, bindings, bookings, copies, booking, List.of(SESSION));
+        mvc = MockMvcBuilders.standaloneSetup(new ShopController(shops, service, closing),
+                        new com.vault.controller.AgentController(shops, closing))
                 .setControllerAdvice(new GlobalExceptionHandler()).build();
         a = shop("shop-a");
         b = shop("shop-b");
@@ -368,6 +373,124 @@ class ShopVaultApiTest {
 
         service.unbindFromApi("shop-a", "vault-1");
         assertThat(service.unbindFromApi("shop-a", "vault-1").cancelledBookingIds()).isEmpty();
+    }
+
+    // ───────────────────────────── ปิดร้าน ─────────────────────────────
+
+    /** ทั้ง path ใหม่และ path เดิม — path เดิมต้องไม่เป็นทางลัด */
+    @ParameterizedTest
+    @ValueSource(strings = {"/api/v1/shops/shop-a", "/api/v1/agents/shop-a"})
+    void cannotCloseWhileACustomerHoldsAnItem(String path) throws Exception {
+        service.bindFromApi("shop-a", "vault-1");
+        copy("SN-1", game, a);
+        booked(a, "waiting", game, "CONFIRMED");
+        booked(a, "out", game, "OVERDUE");
+
+        mvc.perform(delete(path)).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("SHOP_HAS_ITEMS_OUT"));
+
+        assertThat(iot.sent).isEmpty();
+        assertThat(usageOf("vault-1")).isEqualTo("BOUND");
+        assertThat(copies.findBySerial("SN-1").orElseThrow().getStatus()).isEqualTo("ACTIVE");
+        assertThat(shops.getShop("shop-a")).isNotNull();
+    }
+
+    @Test
+    void closingCancelsUnbindsAndListsWhatIsLeftInTheVault() throws Exception {
+        service.bindFromApi("shop-a", "vault-1");
+        copy("OWNED", game, a);
+        copy("ADMIN-ADDED", game, null);
+        copy("OTHER-SHOP", game, b);
+        copy("SESSION-1", pass, a);
+        booked(a, "waiting", game, "CONFIRMED");
+        booked(a, "session", pass, "PENDING");
+        booked(b, "other-shop", game, "ACTIVE");
+
+        mvc.perform(delete("/api/v1/shops/shop-a")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.cancelledBookingIds.length()").value(2))
+                .andExpect(jsonPath("$.unboundVaultIds[0]").value("vault-1"))
+                .andExpect(jsonPath("$.copiesLeftInVault[*].serialNumber",
+                        org.hamcrest.Matchers.containsInAnyOrder("OWNED", "ADMIN-ADDED")));
+        em.flush();
+        em.clear();
+
+        assertThat(iot.sent).containsExactlyInAnyOrder("cancel:waiting", "end:session");
+        assertThat(events.findAll()).extracting("note").contains("Shop closed");
+        assertThat(copies.findBySerial("OWNED").orElseThrow().getStatus()).isEqualTo("INACTIVE");
+        assertThat(copies.findBySerial("ADMIN-ADDED").orElseThrow().getStatus()).isEqualTo("INACTIVE");
+        assertThat(copies.findBySerial("OTHER-SHOP").orElseThrow().getStatus()).isEqualTo("ACTIVE");
+        assertThat(copies.findBySerial("SESSION-1").orElseThrow().getStatus()).isEqualTo("ACTIVE");
+        assertThat(bookings.findByBookingIdAndDeletedAtIsNull("other-shop").orElseThrow().getBookingStatus()).isEqualTo("ACTIVE");
+        assertThat(usageOf("vault-1")).isEqualTo("AVAILABLE");
+        // ส่งซ้ำ = ร้านไม่มีแล้ว · ร้านอื่นผูกไม่ได้จนกว่าจะเก็บกล่องออก
+        mvc.perform(delete("/api/v1/shops/shop-a")).andExpect(status().isNotFound());
+        assertThat(codeOf(() -> service.bindFromApi("shop-b", "vault-1"))).isEqualTo("VAULT_HAS_OTHER_SHOP_ITEMS");
+    }
+
+    /**
+     * จบ session ทั้งที่ลูกค้ายังถือกล่อง แล้วปิดร้านหรือถอดตู้ต้องไม่ผ่าน
+     * เจอตอนรันแอปจริง: ใบเป็น CANCELLED กล่องเลยหลุดการติดตาม แล้วปิดร้านได้ทันที
+     */
+    @Test
+    void endingASessionEarlyDoesNotLoseTrackOfItemsStillOut() {
+        service.bindFromApi("shop-a", "vault-1");
+        VaultItem c = copy("SN-1", game, a);
+        c.setRfidTag("E1");
+        em.persistAndFlush(c);
+        booked(a, "session", pass, "CONFIRMED");
+        iotEvent("session", "booking_picked_up", "E1");
+
+        assertThat(booking.cancelBookingFromApi("session").bookingStatus()).isEqualTo("OVERDUE");
+        assertThat(iot.sent).containsExactly("end:session");
+        iotEvent("session", "booking_cancelled", null);   // ตู้ตอบรับคำสั่งจบรอบ
+
+        assertThat(codeOf(() -> closing.close("shop-a"))).isEqualTo("SHOP_HAS_ITEMS_OUT");
+        assertThat(codeOf(() -> service.unbindFromApi("shop-a", "vault-1"))).isEqualTo("VAULT_HAS_ITEMS_OUT");
+        assertThat(codeOf(() -> booking.cancelBookingFromApi("session"))).isEqualTo("BOOKING_ITEM_OUT");
+        assertThat(iot.sent).hasSize(1);
+
+        iotEvent("session", "booking_returned", "E1");
+
+        assertThat(booking.getBooking("session").orElseThrow().bookingStatus()).isEqualTo("RETURNED");
+        assertThat(closing.close("shop-a").unboundVaultIds()).containsExactly("vault-1");
+    }
+
+    /** ของหายจริง — admin กดจบซ้ำตอน OVERDUE เพื่อปิดใบได้ */
+    @Test
+    void adminCanForceCloseASessionWhoseItemIsLost() {
+        copy("SN-1", game, a).setRfidTag("E1");
+        booked(a, "session", pass, "CONFIRMED");
+        iotEvent("session", "booking_picked_up", "E1");
+
+        assertThat(booking.cancelBooking("session").bookingStatus()).isEqualTo("OVERDUE");
+        assertThat(booking.cancelBooking("session").bookingStatus()).isEqualTo("CANCELLED");
+    }
+
+    private void iotEvent(String bookingId, String event, String epc) {
+        try {
+            String json = "{\"event\":\"" + event + "\",\"result\":\"success\"" + (epc != null ? ",\"epc\":\"" + epc + "\"" : "") + "}";
+            booking.handleIotEvent(bookingId, new ObjectMapper().readValue(json, com.vault.dto.IotEventRequest.class));
+            em.flush();
+        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** ตู้ที่ผูกสองร้านไว้ก่อนมีกติกา: กล่องไม่มีเจ้าของอาจเป็นของอีกร้าน ห้ามแตะ */
+    @Test
+    void closingOneShopOfASharedVaultLeavesUnownedCopiesAlone() {
+        for (Agent s : List.of(a, b)) {
+            Binding x = new Binding();
+            x.setAgent(s);
+            x.setVault(vault);
+            x.setStatus("ACTIVE");
+            em.persistAndFlush(x);
+        }
+        copy("UNOWNED", game, null);
+
+        assertThat(closing.close("shop-a").copiesLeftInVault()).isEmpty();
+        assertThat(copies.findBySerial("UNOWNED").orElseThrow().getStatus()).isEqualTo("ACTIVE");
+        assertThat(service.getVault("vault-1").orElseThrow().boundShopId()).isEqualTo("shop-b");
     }
 
     // ───────────────────────────── ร้านที่ถูกลบ ─────────────────────────────

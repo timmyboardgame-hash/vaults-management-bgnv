@@ -2,7 +2,9 @@ package com.vault.controller;
 
 import com.vault.dto.AgentResponse;
 import com.vault.dto.CreateAgentRequest;
+import com.vault.exception.ApiCodeException;
 import com.vault.service.AgentService;
+import com.vault.service.ShopClosingService;
 import jakarta.validation.Valid;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -14,9 +16,11 @@ import java.util.List;
 public class AgentController {
 
     private final AgentService agentService;
+    private final ShopClosingService shopClosingService;
 
-    public AgentController(AgentService agentService) {
+    public AgentController(AgentService agentService, ShopClosingService shopClosingService) {
         this.agentService = agentService;
+        this.shopClosingService = shopClosingService;
     }
 
     @GetMapping
@@ -36,8 +40,12 @@ public class AgentController {
         return ResponseEntity.ok(agentService.createAgent(req));
     }
 
+    // path เดิมของ DELETE /shops/{shopId} — กติกาเดียวกัน ไม่งั้นเป็นทางลัดปิดร้านทั้งที่ของยังอยู่กับลูกค้า
     @DeleteMapping("/{agentId}")
     public ResponseEntity<AgentResponse> delete(@PathVariable String agentId) {
-        return ResponseEntity.ok(agentService.deleteAgent(agentId));
+        AgentResponse before = agentService.getAgent(agentId)
+            .orElseThrow(() -> ApiCodeException.notFound("SHOP_NOT_FOUND", "Agent not found: " + agentId, "shopId"));
+        shopClosingService.close(agentId);
+        return ResponseEntity.ok(before);
     }
 }
