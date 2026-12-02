@@ -364,7 +364,7 @@ public class BookingService {
      */
     @Transactional
     public BookingResponse cancelBooking(String bookingId) {
-        return cancel(bookingId, true);
+        return cancel(bookingId, true, null);
     }
 
     /**
@@ -376,10 +376,16 @@ public class BookingService {
      */
     @Transactional
     public BookingResponse cancelBookingFromApi(String bookingId) {
-        return cancel(bookingId, false);
+        return cancel(bookingId, false, null);
     }
 
-    private BookingResponse cancel(String bookingId, boolean allowItemOut) {
+    /** ยกเลิกเพราะร้านถูกถอดออกจากตู้ — เหตุผลลง timeline ไม่งั้นลูกค้าถามแล้วไม่มีใครตอบได้ว่าทำไมใบหาย */
+    @Transactional
+    public BookingResponse cancelBecauseVaultUnbound(String bookingId, String vaultId) {
+        return cancel(bookingId, false, "Shop unbound from vault " + vaultId);
+    }
+
+    private BookingResponse cancel(String bookingId, boolean allowItemOut, String reason) {
         log.info("[BOOKING] Cancelling booking={}", bookingId);
         Booking booking = bookingRepository.findByBookingIdAndDeletedAtIsNull(bookingId)
             .orElseThrow(() -> bookingNotFound(bookingId));
@@ -420,7 +426,8 @@ public class BookingService {
             booking.setDeletedAt(LocalDateTime.now());
         }
         Booking saved = bookingRepository.save(booking);
-        recordStatusEvent(saved, "CANCELLED", session ? "Session ended by admin (booking/end sent)" : null);
+        recordStatusEvent(saved, "CANCELLED",
+            reason != null ? reason : session ? "Session ended by admin (booking/end sent)" : null);
         log.info("[BOOKING] Cancelled booking={} session={}", bookingId, session);
         return toResponse(saved);
     }

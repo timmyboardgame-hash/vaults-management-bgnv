@@ -253,6 +253,7 @@
                     <button class="btn-close" @click="showBindVault = false"></button>
                 </div>
                 <form hx-post="/bindings"
+                      hx-on::response-error="alert(event.detail.xhr.responseText)"
                       hx-on::after-request="if(event.detail.successful) window.location.reload()">
                     <div class="modal-body">
                         <input type="hidden" name="agentId" th:value="${agent.agentId}">

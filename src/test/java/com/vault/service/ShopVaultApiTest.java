@@ -1,0 +1,393 @@
+package com.vault.service;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.vault.controller.ShopController;
+import com.vault.dto.UnbindVaultResponse;
+import com.vault.dto.VaultUsageResponse;
+import com.vault.entity.Agent;
+import com.vault.entity.Binding;
+import com.vault.entity.Booking;
+import com.vault.entity.Item;
+import com.vault.entity.Vault;
+import com.vault.entity.VaultItem;
+import com.vault.exception.ApiCodeException;
+import com.vault.exception.GlobalExceptionHandler;
+import com.vault.repository.AgentRepository;
+import com.vault.repository.BindingRepository;
+import com.vault.repository.BookingRepository;
+import com.vault.repository.BookingStatusEventRepository;
+import com.vault.repository.VaultItemRepository;
+import com.vault.repository.VaultRepository;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabase;
+import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
+import org.springframework.boot.test.autoconfigure.orm.jpa.TestEntityManager;
+import org.springframework.http.MediaType;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowableOfType;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/** แอปสร้างร้าน ดูตู้ว่าง ผูก/ถอดตู้เอง — ยิง query จริงบน SQLite (ไฟล์ชั่วคราว) */
+@DataJpaTest
+@AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
+class ShopVaultApiTest {
+
+    private static final String SESSION = "SESSION-PASS";
+
+    @DynamicPropertySource
+    static void sqlite(DynamicPropertyRegistry r) throws Exception {
+        Path db = Files.createTempFile("shop-vault-", ".db");
+        db.toFile().deleteOnExit();
+        r.add("spring.datasource.url", () -> "jdbc:sqlite:" + db);
+        r.add("spring.jpa.hibernate.ddl-auto", () -> "create-drop");
+    }
+
+    private static final class IotSpy extends AwsIotService {
+        final List<String> sent = new ArrayList<>();
+        IotSpy() { super(Optional.empty(), Optional.empty(), new ObjectMapper()); }
+        @Override public void publishBookingCancel(String thing, String id, String req) { sent.add("cancel:" + id); }
+        @Override public void publishBookingEnd(String thing, String id, String req) { sent.add("end:" + id); }
+    }
+
+    @Autowired TestEntityManager em;
+    @Autowired AgentRepository agents;
+    @Autowired VaultRepository vaults;
+    @Autowired BindingRepository bindings;
+    @Autowired BookingRepository bookings;
+    @Autowired BookingStatusEventRepository events;
+    @Autowired VaultItemRepository copies;
+
+    private final IotSpy iot = new IotSpy();
+    private AgentService shops;
+    private BindingService service;
+    private MockMvc mvc;
+    private Agent a, b;
+    private Vault vault;
+    private Item game, pass;
+
+    @BeforeEach
+    void setUp() {
+        BookingService booking = new BookingService(bookings, events, agents, copies, bindings, iot,
+                new BookingIdGenerator(bookings), List.of(SESSION));
+        shops = new AgentService(agents);
+        service = new BindingService(bindings, agents, vaults, copies, bookings, booking, List.of(SESSION));
+        mvc = MockMvcBuilders.standaloneSetup(new ShopController(shops, service))
+                .setControllerAdvice(new GlobalExceptionHandler()).build();
+        a = shop("shop-a");
+        b = shop("shop-b");
+        vault = vault("vault-1", "ENABLE");
+        game = item("CATAN");
+        pass = item(SESSION);
+    }
+
+    private Agent shop(String id) {
+        Agent x = new Agent();
+        x.setAgentId(id);
+        x.setAgentName(id);
+        x.setAgentStatus("ENABLE");
+        return em.persistAndFlush(x);
+    }
+
+    private Vault vault(String id, String status) {
+        Vault v = new Vault();
+        v.setVaultId(id);
+        v.setVaultName(id);
+        v.setVaultStatus(status);
+        v.setVaultSlot(8);
+        return em.persistAndFlush(v);
+    }
+
+    private Item item(String id) {
+        Item i = new Item();
+        i.setItemId(id);
+        i.setItemNameEn(id);
+        i.setItemNameTh(id);
+        i.setItemImageUrl("-");
+        i.setItemStatus("ACTIVE");
+        return em.persistAndFlush(i);
+    }
+
+    private VaultItem copy(String serial, Item item, Agent owner) {
+        VaultItem c = new VaultItem();
+        c.setSerialNumber(serial);
+        c.setItem(item);
+        c.setVault(vault);
+        c.setOwnerAgent(owner);
+        c.setStatus("ACTIVE");
+        return em.persistAndFlush(c);
+    }
+
+    private void booked(Agent owner, String id, Item item, String status) {
+        Booking x = new Booking();
+        x.setBookingId(id);
+        x.setAgent(owner);
+        x.setItem(item);
+        x.setVault(vault);
+        x.setSerialNumber("SN-" + id);
+        x.setBookingStatus(status);
+        x.setBookingTimeStart(LocalDateTime.now().plusHours(1));
+        x.setBookingTimeEnd(LocalDateTime.now().plusHours(2));
+        em.persistAndFlush(x);
+    }
+
+    private String codeOf(org.assertj.core.api.ThrowableAssert.ThrowingCallable call) {
+        ApiCodeException e = catchThrowableOfType(ApiCodeException.class, call);
+        assertThat(e).as("expected a coded error").isNotNull();
+        return e.getCode();
+    }
+
+    private String usageOf(String vaultId) {
+        return service.getVault(vaultId).orElseThrow().usage();
+    }
+
+    // ───────────────────────────── ร้าน ─────────────────────────────
+
+    @Test
+    void postCreatesAndPutUpdatesTheSameShop() throws Exception {
+        mvc.perform(post("/api/v1/shops").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"shopId\":\"shop-new\",\"shopName\":\"ร้านใหม่\",\"phone\":\"021234567\",\"address\":\"สยาม\"}"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.shopId").value("shop-new"))
+                .andExpect(jsonPath("$.phone").value("021234567"))
+                .andExpect(jsonPath("$.createdAt").isNotEmpty())
+                .andExpect(jsonPath("$.id").doesNotExist());
+
+        // ส่งมาแค่บางช่อง: ช่องที่ไม่ส่งอยู่เหมือนเดิม · "" = ล้าง
+        mvc.perform(put("/api/v1/shops/shop-new").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"shopName\":\"ชื่อใหม่\",\"address\":\"\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.shopName").value("ชื่อใหม่"))
+                .andExpect(jsonPath("$.phone").value("021234567"))
+                .andExpect(jsonPath("$.address").isEmpty());
+    }
+
+    /** ส่ง POST ซ้ำหลัง timeout: ได้ code ที่บอกว่ามีแล้ว และข้อมูลเดิมไม่ถูกเขียนทับ */
+    @Test
+    void creatingAnExistingShopIsAConflictAndChangesNothing() throws Exception {
+        mvc.perform(post("/api/v1/shops").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"shopId\":\"shop-a\",\"shopName\":\"ทับ\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("SHOP_ALREADY_EXISTS"));
+
+        assertThat(shops.getShop("shop-a").shopName()).isEqualTo("shop-a");
+        assertThat(agents.findAll()).filteredOn(x -> "shop-a".equals(x.getAgentId())).hasSize(1);
+    }
+
+    /** PUT ไม่สร้างร้าน — รหัสพิมพ์ผิดต้องไม่กลายเป็นร้านใหม่ */
+    @Test
+    void updatingOrReadingAnUnknownShopIsNotFound() throws Exception {
+        mvc.perform(put("/api/v1/shops/ghost").contentType(MediaType.APPLICATION_JSON).content("{\"shopName\":\"x\"}"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("SHOP_NOT_FOUND"));
+        mvc.perform(get("/api/v1/shops/ghost"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("SHOP_NOT_FOUND"));
+        assertThat(agents.existsByAgentIdAndDeletedAtIsNull("ghost")).isFalse();
+    }
+
+    @Test
+    void rejectsAShopWithoutANameOrWithAnUnusableId() throws Exception {
+        mvc.perform(post("/api/v1/shops").contentType(MediaType.APPLICATION_JSON).content("{\"shopId\":\"shop-new\"}"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(post("/api/v1/shops").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"shopId\":\"ร้าน 1\",\"shopName\":\"x\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_SHOP_ID"));
+    }
+
+    // ───────────────────────────── ผูก ─────────────────────────────
+
+    @Test
+    void bindingIsRepeatableAndShowsUpInEveryView() {
+        assertThat(service.listVaults("available")).extracting(VaultUsageResponse::vaultId).containsExactly("vault-1");
+
+        service.bindFromApi("shop-a", "vault-1");
+        VaultUsageResponse again = service.bindFromApi("shop-a", "vault-1");
+
+        assertThat(again.usage()).isEqualTo("BOUND");
+        assertThat(again.boundShopId()).isEqualTo("shop-a");
+        assertThat(bindings.findActiveByVaultId("vault-1")).hasSize(1);
+        assertThat(service.listVaults("AVAILABLE")).isEmpty();
+        assertThat(service.listVaults(null)).extracting(VaultUsageResponse::boundShopId).containsExactly("shop-a");
+        assertThat(service.listShopVaults("shop-a")).hasSize(1);
+        assertThat(service.listShopVaults("shop-b")).isEmpty();
+    }
+
+    /** 1 ตู้ 1 ร้าน — ทั้งจากแอปและหน้า admin */
+    @Test
+    void aVaultBelongsToOneShopOnly() {
+        service.bindFromApi("shop-a", "vault-1");
+
+        assertThat(codeOf(() -> service.bindFromApi("shop-b", "vault-1"))).isEqualTo("VAULT_ALREADY_BOUND");
+        assertThat(codeOf(() -> service.bindAgentToVault("shop-b", "vault-1"))).isEqualTo("VAULT_ALREADY_BOUND");
+    }
+
+    /** ตู้ที่ผูกสองร้านไว้ก่อนมีกติกา: ร้านที่ผูกอยู่แล้วส่งซ้ำได้ ไม่โดนตัดสิทธิ์ */
+    @Test
+    void legacyDoubleBindingsKeepWorking() {
+        for (Agent s : List.of(a, b)) {
+            Binding x = new Binding();
+            x.setAgent(s);
+            x.setVault(vault);
+            x.setStatus("ACTIVE");
+            em.persistAndFlush(x);
+        }
+
+        assertThat(service.bindFromApi("shop-a", "vault-1").boundShopId()).isEqualTo("shop-a");
+        assertThat(service.bindFromApi("shop-b", "vault-1").boundShopId()).isEqualTo("shop-b");
+        assertThat(bindings.findActiveByVaultId("vault-1")).hasSize(2);
+    }
+
+    @Test
+    void aDisabledVaultCannotBeBoundAndIsNotAvailable() {
+        vault("vault-off", "DISABLE");
+
+        assertThat(codeOf(() -> service.bindFromApi("shop-a", "vault-off"))).isEqualTo("VAULT_DISABLED");
+        assertThat(service.listVaults("AVAILABLE")).extracting(VaultUsageResponse::vaultId).containsExactly("vault-1");
+        assertThat(service.listVaults("DISABLED")).extracting(VaultUsageResponse::vaultId).containsExactly("vault-off");
+    }
+
+    @Test
+    void unknownThingsAreCoded() {
+        assertThat(codeOf(() -> service.bindFromApi("ghost", "vault-1"))).isEqualTo("SHOP_NOT_FOUND");
+        assertThat(codeOf(() -> service.bindFromApi("shop-a", "ghost"))).isEqualTo("VAULT_NOT_FOUND");
+        assertThat(codeOf(() -> service.listVaults("FREE"))).isEqualTo("INVALID_USAGE");
+    }
+
+    // ───────────────────────────── กล่องของร้านเดิมค้างในตู้ ─────────────────────────────
+
+    @Test
+    void refusesAVaultHoldingAnotherShopsRegisteredCopy() {
+        copy("SN-1", game, a);
+
+        assertThat(codeOf(() -> service.bindFromApi("shop-b", "vault-1"))).isEqualTo("VAULT_HAS_OTHER_SHOP_ITEMS");
+        assertThat(codeOf(() -> service.bindAgentToVault("shop-b", "vault-1"))).isEqualTo("VAULT_HAS_OTHER_SHOP_ITEMS");
+        assertThat(service.bindFromApi("shop-a", "vault-1").usage()).isEqualTo("BOUND");
+    }
+
+    /** กล่องที่ admin ใส่ไม่มีเจ้าของบันทึก — เป็นของร้านที่ผูกล่าสุด (กล่องบน production เป็นแบบนี้) */
+    @Test
+    void copiesWithoutAnOwnerBelongToTheLastBoundShop() {
+        service.bindFromApi("shop-a", "vault-1");
+        VaultItem c = copy("SN-1", game, null);
+        service.unbindFromApi("shop-a", "vault-1");
+
+        assertThat(codeOf(() -> service.bindFromApi("shop-b", "vault-1"))).isEqualTo("VAULT_HAS_OTHER_SHOP_ITEMS");
+        assertThat(usageOf("vault-1")).isEqualTo("AVAILABLE");
+
+        // เอากล่องออกแล้วผูกได้
+        c.setDeletedAt(LocalDateTime.now());
+        em.persistAndFlush(c);
+        assertThat(service.bindFromApi("shop-b", "vault-1").boundShopId()).isEqualTo("shop-b");
+    }
+
+    @Test
+    void theSameShopCanComeBackToItsOwnCopies() {
+        service.bindFromApi("shop-a", "vault-1");
+        copy("SN-1", game, null);
+        service.unbindFromApi("shop-a", "vault-1");
+
+        assertThat(service.bindFromApi("shop-a", "vault-1").usage()).isEqualTo("BOUND");
+    }
+
+    /** ตู้ใหม่ที่ admin เตรียมกล่องไว้ก่อนส่งมอบ และบัตรเหมาประจำตู้ ไม่ขวาง */
+    @Test
+    void aPreparedNewVaultAndItsSessionPassesDoNotBlock() {
+        copy("SN-1", game, null);
+        assertThat(service.bindFromApi("shop-a", "vault-1").usage()).isEqualTo("BOUND");
+
+        vault = vault("vault-2", "ENABLE");
+        copy("SESSION-1", pass, null);
+        service.bindFromApi("shop-a", "vault-2");
+        service.unbindFromApi("shop-a", "vault-2");
+        assertThat(service.bindFromApi("shop-b", "vault-2").boundShopId()).isEqualTo("shop-b");
+    }
+
+    // ───────────────────────────── ถอด ─────────────────────────────
+
+    /** ของยังอยู่กับลูกค้า → ถอดไม่ได้ และใบอื่นต้องไม่ถูกยกเลิกไปก่อน */
+    @ParameterizedTest
+    @ValueSource(strings = {"ACTIVE", "OVERDUE"})
+    void refusesToUnbindWhileItemsAreOut(String status) {
+        service.bindFromApi("shop-a", "vault-1");
+        booked(a, "waiting", game, "CONFIRMED");
+        booked(a, "out", game, status);
+
+        assertThat(codeOf(() -> service.unbindFromApi("shop-a", "vault-1"))).isEqualTo("VAULT_HAS_ITEMS_OUT");
+        assertThat(iot.sent).isEmpty();
+        assertThat(bookings.findByBookingIdAndDeletedAtIsNull("waiting").orElseThrow().getBookingStatus())
+                .isEqualTo("CONFIRMED");
+        assertThat(usageOf("vault-1")).isEqualTo("BOUND");
+    }
+
+    @Test
+    void unbindingCancelsWaitingBookingsAndRevokesThemAtTheLocker() {
+        service.bindFromApi("shop-a", "vault-1");
+        booked(a, "game", game, "PENDING");
+        booked(a, "session", pass, "CONFIRMED");
+        booked(a, "done", game, "RETURNED");
+        booked(b, "other-shop", game, "CONFIRMED");
+
+        UnbindVaultResponse res = service.unbindFromApi("shop-a", "vault-1");
+
+        assertThat(res.cancelledBookingIds()).containsExactlyInAnyOrder("game", "session");
+        assertThat(iot.sent).containsExactlyInAnyOrder("cancel:game", "end:session");
+        assertThat(bookings.findByBookingIdAndDeletedAtIsNull("done").orElseThrow().getBookingStatus()).isEqualTo("RETURNED");
+        assertThat(bookings.findByBookingIdAndDeletedAtIsNull("other-shop").orElseThrow().getBookingStatus()).isEqualTo("CONFIRMED");
+        assertThat(events.findAll()).extracting("note").contains("Shop unbound from vault vault-1");
+        assertThat(usageOf("vault-1")).isEqualTo("AVAILABLE");
+    }
+
+    /** ส่งซ้ำหลัง timeout ได้ และร้านที่ไม่ได้ผูกถอดตู้ของคนอื่นไม่ได้ */
+    @Test
+    void unbindingTwiceOrSomeoneElsesVaultChangesNothing() {
+        service.bindFromApi("shop-a", "vault-1");
+
+        assertThat(service.unbindFromApi("shop-b", "vault-1").cancelledBookingIds()).isEmpty();
+        assertThat(usageOf("vault-1")).isEqualTo("BOUND");
+
+        service.unbindFromApi("shop-a", "vault-1");
+        assertThat(service.unbindFromApi("shop-a", "vault-1").cancelledBookingIds()).isEmpty();
+    }
+
+    // ───────────────────────────── ร้านที่ถูกลบ ─────────────────────────────
+
+    /**
+     * ลบร้านไม่เคยถอด binding ให้ — ตู้ต้องไม่ค้างว่าผูกกับร้านที่ไม่มีอยู่
+     * และถ้าสร้างร้านรหัสเดิมใหม่ ต้องไม่มี binding สองแถวให้ตอนจองเจอแล้วพัง
+     */
+    @Test
+    void aDeletedShopReleasesItsVault() {
+        service.bindFromApi("shop-a", "vault-1");
+        shops.deleteAgent("shop-a");
+        em.flush();
+        assertThat(usageOf("vault-1")).isEqualTo("AVAILABLE");
+
+        shop("shop-a");
+        service.bindFromApi("shop-a", "vault-1");
+        em.flush();
+
+        assertThat(bindings.findActiveByAgentAndVault("shop-a", "vault-1")).isPresent();
+        assertThat(bindings.findActiveByVaultId("vault-1")).hasSize(1);
+    }
+}
