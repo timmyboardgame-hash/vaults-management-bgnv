@@ -12,12 +12,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * การสรุปสถานะตู้จาก heartbeat
  *
- * ตู้บอกเราได้แค่ตอนที่มันยังพูดได้ — ถ้าเน็ตหลุดหรือเครื่องดับจะไม่มีใครมาบอก
+ * ปกติ AWS บอกแทนตอนตู้หลุด (ดู VaultHealthTest) แต่ถ้าข้อความนั้นไม่มา ก็ไม่มีใครบอก
  * "ขาดการติดต่อ" จึงต้องสรุปจากเวลาที่ heartbeat ล่าสุดเข้ามา ไม่ใช่เชื่อค่า state ที่ตู้ส่ง
  */
 class VaultStatusViewTest {
 
-    private static final java.time.Duration OFFLINE_AFTER = java.time.Duration.ofMinutes(100);
+    private static final java.time.Duration OFFLINE_AFTER = java.time.Duration.ofMinutes(35);
     private static final LocalDateTime NOW = LocalDateTime.of(2026, 10, 28, 12, 0);
 
     private static VaultStatus status(String mode, LocalDateTime receivedAt) {
@@ -54,10 +54,10 @@ class VaultStatusViewTest {
         assertThat(v.stale()).isTrue();
     }
 
-    /** หายรอบเดียว (ตู้ส่งจริงทุก ~45 นาที) ยังไม่ถือว่าขาดการติดต่อ */
+    /** หายรอบเดียว (ตู้ส่งทุก 15 นาที) ยังไม่ถือว่าขาดการติดต่อ */
     @Test
     void oneMissedBeat_isStillOnline() {
-        assertThat(VaultStatusService.view(Optional.of(status("normal", NOW.minusMinutes(50))), NOW, OFFLINE_AFTER).online())
+        assertThat(VaultStatusService.view(Optional.of(status("normal", NOW.minusMinutes(31))), NOW, OFFLINE_AFTER).online())
                 .isTrue();
     }
 

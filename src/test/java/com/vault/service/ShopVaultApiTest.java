@@ -73,6 +73,7 @@ class ShopVaultApiTest {
     @Autowired TestEntityManager em;
     @Autowired AgentRepository agents;
     @Autowired VaultRepository vaults;
+    @Autowired com.vault.repository.VaultStatusRepository statuses;
     @Autowired BindingRepository bindings;
     @Autowired BookingRepository bookings;
     @Autowired BookingStatusEventRepository events;
@@ -83,6 +84,7 @@ class ShopVaultApiTest {
     private BindingService service;
     private ShopClosingService closing;
     private BookingService booking;
+    private VaultStatusService health;
     private MockMvc mvc;
     private Agent a, b;
     private Vault vault;
@@ -90,11 +92,12 @@ class ShopVaultApiTest {
 
     @BeforeEach
     void setUp() {
+        health = new VaultStatusService(statuses, vaults, 35);
         booking = new BookingService(bookings, events, agents, copies, bindings, iot,
-                new BookingIdGenerator(bookings), List.of(SESSION));
+                new BookingIdGenerator(bookings), health, List.of(SESSION));
         shops = new AgentService(agents);
-        service = new BindingService(bindings, agents, vaults, copies, bookings, booking, List.of(SESSION));
-        closing = new ShopClosingService(agents, bindings, bookings, copies, booking, List.of(SESSION));
+        service = new BindingService(bindings, agents, vaults, copies, bookings, booking, health, List.of(SESSION));
+        closing = new ShopClosingService(agents, bindings, bookings, copies, booking, health, List.of(SESSION));
         mvc = MockMvcBuilders.standaloneSetup(new ShopController(shops, service, closing),
                         new com.vault.controller.AgentController(shops, closing))
                 .setControllerAdvice(new GlobalExceptionHandler()).build();
@@ -224,7 +227,7 @@ class ShopVaultApiTest {
 
     @Test
     void bindingIsRepeatableAndShowsUpInEveryView() {
-        assertThat(service.listVaults("available")).extracting(VaultUsageResponse::vaultId).containsExactly("vault-1");
+        assertThat(service.listVaults("available", null)).extracting(VaultUsageResponse::vaultId).containsExactly("vault-1");
 
         service.bindFromApi("shop-a", "vault-1");
         VaultUsageResponse again = service.bindFromApi("shop-a", "vault-1");
@@ -232,8 +235,8 @@ class ShopVaultApiTest {
         assertThat(again.usage()).isEqualTo("BOUND");
         assertThat(again.boundShopId()).isEqualTo("shop-a");
         assertThat(bindings.findActiveByVaultId("vault-1")).hasSize(1);
-        assertThat(service.listVaults("AVAILABLE")).isEmpty();
-        assertThat(service.listVaults(null)).extracting(VaultUsageResponse::boundShopId).containsExactly("shop-a");
+        assertThat(service.listVaults("AVAILABLE", null)).isEmpty();
+        assertThat(service.listVaults(null, null)).extracting(VaultUsageResponse::boundShopId).containsExactly("shop-a");
         assertThat(service.listShopVaults("shop-a")).hasSize(1);
         assertThat(service.listShopVaults("shop-b")).isEmpty();
     }
@@ -268,15 +271,15 @@ class ShopVaultApiTest {
         vault("vault-off", "DISABLE");
 
         assertThat(codeOf(() -> service.bindFromApi("shop-a", "vault-off"))).isEqualTo("VAULT_DISABLED");
-        assertThat(service.listVaults("AVAILABLE")).extracting(VaultUsageResponse::vaultId).containsExactly("vault-1");
-        assertThat(service.listVaults("DISABLED")).extracting(VaultUsageResponse::vaultId).containsExactly("vault-off");
+        assertThat(service.listVaults("AVAILABLE", null)).extracting(VaultUsageResponse::vaultId).containsExactly("vault-1");
+        assertThat(service.listVaults("DISABLED", null)).extracting(VaultUsageResponse::vaultId).containsExactly("vault-off");
     }
 
     @Test
     void unknownThingsAreCoded() {
         assertThat(codeOf(() -> service.bindFromApi("ghost", "vault-1"))).isEqualTo("SHOP_NOT_FOUND");
         assertThat(codeOf(() -> service.bindFromApi("shop-a", "ghost"))).isEqualTo("VAULT_NOT_FOUND");
-        assertThat(codeOf(() -> service.listVaults("FREE"))).isEqualTo("INVALID_USAGE");
+        assertThat(codeOf(() -> service.listVaults("FREE", null))).isEqualTo("INVALID_USAGE");
     }
 
     // ───────────────────────────── กล่องของร้านเดิมค้างในตู้ ─────────────────────────────
@@ -491,6 +494,77 @@ class ShopVaultApiTest {
         assertThat(closing.close("shop-a").copiesLeftInVault()).isEmpty();
         assertThat(copies.findBySerial("UNOWNED").orElseThrow().getStatus()).isEqualTo("ACTIVE");
         assertThat(service.getVault("vault-1").orElseThrow().boundShopId()).isEqualTo("shop-b");
+    }
+
+    // ───────────────────────────── ตู้ดับ / ล็อก ─────────────────────────────
+
+    private com.vault.entity.VaultStatus vaultIs(String mode, LocalDateTime offlineSince) {
+        com.vault.entity.VaultStatus st = statuses.findByVaultId("vault-1").orElseGet(com.vault.entity.VaultStatus::new);
+        st.setVault(vault);
+        st.setState(offlineSince == null ? "online" : "offline");
+        st.setMode(mode);
+        st.setReceivedAt(LocalDateTime.now());
+        st.setOfflineSince(offlineSince);
+        return em.persistAndFlush(st);
+    }
+
+    private com.vault.dto.CreateBookingRequest tomorrow() {
+        var start = java.time.OffsetDateTime.now(java.time.ZoneOffset.ofHours(7)).plusDays(1);
+        return new com.vault.dto.CreateBookingRequest("BK-1", "CATAN", start, start.plusHours(1), "t", null, null, "SN-1", null);
+    }
+
+    /** จองล่วงหน้าก็ไม่ได้ — คำสั่งส่งไปตู้ตอนจอง ไม่ใช่ตอนถึงเวลา */
+    @Test
+    void cannotBookWhileTheVaultIsOfflineOrLocked() {
+        service.bindFromApi("shop-a", "vault-1");
+        copy("SN-1", game, a);
+
+        vaultIs("normal", LocalDateTime.now().minusMinutes(5));
+        assertThat(codeOf(() -> booking.createBooking("shop-a", tomorrow()))).isEqualTo("VAULT_OFFLINE");
+        vaultIs("lockdown", null);
+        assertThat(codeOf(() -> booking.createBooking("shop-a", tomorrow()))).isEqualTo("VAULT_LOCKDOWN");
+        assertThat(bookings.findAll()).isEmpty();
+
+        vaultIs("normal", null);
+        assertThat(booking.createBooking("shop-a", tomorrow()).bookingStatus()).isEqualTo("PENDING");
+    }
+
+    /** มีใบต้องถอนสิทธิ์แต่ตู้ดับ → ต้องไม่แตะอะไรเลย · ไม่มีใบค้าง ตู้ดับก็ถอดหรือปิดร้านได้ */
+    @Test
+    void offlineVaultBlocksUnbindAndCloseOnlyWhenBookingsMustBeRevoked() {
+        service.bindFromApi("shop-a", "vault-1");
+        booked(a, "waiting", game, "CONFIRMED");
+        vaultIs("normal", LocalDateTime.now().minusMinutes(5));
+
+        assertThat(codeOf(() -> service.unbindFromApi("shop-a", "vault-1"))).isEqualTo("VAULT_OFFLINE");
+        assertThat(codeOf(() -> closing.close("shop-a"))).isEqualTo("VAULT_OFFLINE");
+        assertThat(iot.sent).isEmpty();
+        assertThat(usageOf("vault-1")).isEqualTo("BOUND");
+
+        Booking b1 = bookings.findByBookingIdAndDeletedAtIsNull("waiting").orElseThrow();
+        b1.setBookingStatus("RETURNED");
+        em.persistAndFlush(b1);
+        assertThat(closing.close("shop-a").unboundVaultIds()).containsExactly("vault-1");
+    }
+
+    /** ล็อกอยู่ยังรับคำสั่งยกเลิกได้ */
+    @Test
+    void aLockedVaultCanStillBeUnbound() {
+        service.bindFromApi("shop-a", "vault-1");
+        booked(a, "waiting", game, "CONFIRMED");
+        vaultIs("lockdown", null);
+
+        assertThat(service.unbindFromApi("shop-a", "vault-1").cancelledBookingIds()).containsExactly("waiting");
+    }
+
+    @Test
+    void vaultListShowsAndFiltersHealth() {
+        assertThat(service.getVault("vault-1").orElseThrow().health()).isEqualTo(com.vault.dto.VaultHealth.UNKNOWN);
+        vaultIs("normal", LocalDateTime.now().minusMinutes(5));
+
+        assertThat(service.listVaults("AVAILABLE", "offline")).hasSize(1);
+        assertThat(service.listVaults(null, "ONLINE")).isEmpty();
+        assertThat(codeOf(() -> service.listVaults(null, "BROKEN"))).isEqualTo("INVALID_HEALTH");
     }
 
     // ───────────────────────────── ร้านที่ถูกลบ ─────────────────────────────

@@ -36,6 +36,11 @@ public class ApiCodeException extends IllegalArgumentException {
         return new ApiCodeException(code, HttpStatus.NOT_FOUND, message, field);
     }
 
+    /** ลองใหม่ภายหลังได้ — ปัญหาอยู่ที่ตู้ตอนนี้ ไม่ใช่ที่ request */
+    public static ApiCodeException unavailable(String code, String message, String field) {
+        return new ApiCodeException(code, HttpStatus.SERVICE_UNAVAILABLE, message, field);
+    }
+
     public static ApiCodeException conflict(String code, String message, String field) {
         return new ApiCodeException(code, HttpStatus.CONFLICT, message, field);
     }

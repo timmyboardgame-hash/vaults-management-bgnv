@@ -79,7 +79,7 @@ public class SessionAvailabilityService {
                         free(bookings.findConflicting(c.getItem().getId(), c.getSerialNumber(), begin, end), begin, end)))
                 .toList();
 
-        return new SessionAvailabilityResponse(vaultId, vault.boundShopId(), begin.atOffset(OFFSET), end.atOffset(OFFSET), passes);
+        return new SessionAvailabilityResponse(vaultId, vault.boundShopId(), vault.health(), begin.atOffset(OFFSET), end.atOffset(OFFSET), passes);
     }
 
     /** ช่วงที่เหลือหลังหักใบที่ขวาง · busy ต้องเรียงตามเวลาเริ่ม (findConflicting เรียงมาแล้ว) */

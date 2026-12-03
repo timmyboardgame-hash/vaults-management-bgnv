@@ -57,6 +57,7 @@ public class BookingService {
     private final BindingRepository    bindingRepository;
     private final AwsIotService        awsIotService;
     private final BookingIdGenerator   bookingIdGenerator;
+    private final VaultStatusService   vaultStatusService;
 
     // itemId พิเศษสำหรับ session booking — จองช่วงเวลา หยิบ/เปลี่ยนเกมไหนก็ได้จนหมดเวลา
     // booking ที่ชี้ item เหล่านี้จะไม่จบเมื่อคืนของ — จบเมื่อหมดเวลา (SessionBookingScheduler) หรือ cancel
@@ -69,6 +70,7 @@ public class BookingService {
                           BindingRepository   bindingRepository,
                           AwsIotService       awsIotService,
                           BookingIdGenerator  bookingIdGenerator,
+                          VaultStatusService  vaultStatusService,
                           @org.springframework.beans.factory.annotation.Value("${session.item-ids:}") List<String> sessionItemIds) {
         this.bookingRepository   = bookingRepository;
         this.bookingStatusEventRepository = bookingStatusEventRepository;
@@ -77,6 +79,7 @@ public class BookingService {
         this.bindingRepository   = bindingRepository;
         this.awsIotService       = awsIotService;
         this.bookingIdGenerator  = bookingIdGenerator;
+        this.vaultStatusService  = vaultStatusService;
         this.sessionItemIds      = sessionItemIds;
     }
 
@@ -249,6 +252,9 @@ public class BookingService {
         bindingRepository.findActiveByAgentAndVault(agentId, vaultId)
             .orElseThrow(() -> ApiCodeException.conflict("VAULT_NOT_BOUND_TO_SHOP",
                 "Agent " + agentId + " is not bound to vault " + vaultId, null));
+
+        // คำสั่งสร้างใบส่งไปตู้ตอนนี้เลย แม้จองล่วงหน้า — ตู้ดับอยู่คำสั่งไม่ถึง ลูกค้าไปถึงแล้วเปิดไม่ได้
+        vaultStatusService.requireBookable(vaultId);
 
         boolean session = sessionItemIds.contains(item.getItemId());
         if (session) {

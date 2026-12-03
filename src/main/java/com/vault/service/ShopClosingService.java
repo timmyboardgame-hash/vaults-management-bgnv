@@ -39,16 +39,19 @@ public class ShopClosingService {
     private final BookingRepository bookings;
     private final VaultItemRepository copies;
     private final BookingService bookingService;
+    private final VaultStatusService vaultStatusService;
     private final List<String> sessionItemIds;
 
     public ShopClosingService(AgentRepository agents, BindingRepository bindings, BookingRepository bookings,
                               VaultItemRepository copies, BookingService bookingService,
+                              VaultStatusService vaultStatusService,
                               @Value("${session.item-ids:}") List<String> sessionItemIds) {
         this.agents = agents;
         this.bindings = bindings;
         this.bookings = bookings;
         this.copies = copies;
         this.bookingService = bookingService;
+        this.vaultStatusService = vaultStatusService;
         this.sessionItemIds = sessionItemIds;
     }
 
@@ -67,6 +70,10 @@ public class ShopClosingService {
             throw ApiCodeException.conflict("SHOP_HAS_ITEMS_OUT",
                     "Cannot close shop " + shopId + " while customers hold items: " + String.join(", ", out), "shopId");
         }
+
+        // ทุกตู้ที่มีใบต้องถอนสิทธิ์ ต้องรับคำสั่งได้ก่อน — เช็คให้ครบทุกตู้ก่อนส่งคำสั่งแรก
+        open.stream().filter(b -> b.getVault() != null).map(b -> b.getVault().getVaultId()).distinct()
+                .forEach(vaultStatusService::requireOnline);
 
         List<Binding> active = bindings.findActiveByAgentId(shopId);
         List<String> vaultIds = active.stream().map(b -> b.getVault().getVaultId()).distinct().toList();

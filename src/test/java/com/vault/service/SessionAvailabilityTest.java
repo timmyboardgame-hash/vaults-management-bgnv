@@ -59,12 +59,14 @@ class SessionAvailabilityTest {
     @Autowired TestEntityManager em;
     @Autowired AgentRepository agents;
     @Autowired VaultRepository vaults;
+    @Autowired com.vault.repository.VaultStatusRepository statuses;
     @Autowired BindingRepository bindings;
     @Autowired BookingRepository bookings;
     @Autowired BookingStatusEventRepository events;
     @Autowired VaultItemRepository copies;
 
     private BookingService booking;
+    private VaultStatusService health;
     private SessionAvailabilityService service;
     private Agent shop;
     private Vault vault;
@@ -72,10 +74,11 @@ class SessionAvailabilityTest {
 
     @BeforeEach
     void setUp() {
+        health = new VaultStatusService(statuses, vaults, 35);
         AwsIotService iot = new AwsIotService(Optional.empty(), Optional.empty(), new ObjectMapper());
         booking = new BookingService(bookings, events, agents, copies, bindings, iot,
-                new BookingIdGenerator(bookings), List.of(SESSION));
-        BindingService binding = new BindingService(bindings, agents, vaults, copies, bookings, booking, List.of(SESSION));
+                new BookingIdGenerator(bookings), health, List.of(SESSION));
+        BindingService binding = new BindingService(bindings, agents, vaults, copies, bookings, booking, health, List.of(SESSION));
         service = new SessionAvailabilityService(copies, bookings, binding, List.of(SESSION));
 
         shop = new Agent();

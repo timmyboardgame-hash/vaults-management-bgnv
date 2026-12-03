@@ -44,10 +44,11 @@ public class VaultController {
         this.bindingService = bindingService;
     }
 
-    // GET /api/v1/vaults?usage=AVAILABLE — ตู้ที่ยังไม่ผูกร้านไหน ให้แอปเลือกไปผูก
+    // GET /api/v1/vaults?usage=AVAILABLE&health=ONLINE — ตู้ที่ยังไม่ผูกร้านไหน ให้แอปเลือกไปผูก
     @GetMapping
-    public ResponseEntity<List<VaultUsageResponse>> list(@RequestParam(required = false) String usage) {
-        return ResponseEntity.ok(bindingService.listVaults(usage));
+    public ResponseEntity<List<VaultUsageResponse>> list(@RequestParam(required = false) String usage,
+                                                         @RequestParam(required = false) String health) {
+        return ResponseEntity.ok(bindingService.listVaults(usage, health));
     }
 
     @GetMapping("/{vaultId}")
