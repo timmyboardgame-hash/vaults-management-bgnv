@@ -68,6 +68,7 @@ public class SecurityConfig {
     @Bean
     @Order(2)
     public SecurityFilterChain webFilterChain(HttpSecurity http) throws Exception {
+        var loginPage = new org.springframework.security.web.authentication.LoginUrlAuthenticationEntryPoint("/login");
         http
             .csrf(csrf -> csrf.disable())
             .cors(cors -> cors.configurationSource(corsConfigurationSource()))
@@ -85,12 +86,31 @@ public class SecurityConfig {
                 .defaultSuccessUrl("/", true)
                 .permitAll()
             )
+            // คำขอจากสคริปต์ (fetch / htmx) ที่ login หมดอายุ ต้องได้ 401 ไม่ใช่ redirect
+            // fetch ตาม redirect ไป /login ด้วย method เดิมแล้ววนจนล้มเงียบ ๆ หน้าเว็บเลยดูเหมือนบันทึกแล้ว (ดู js/session.js)
+            .exceptionHandling(ex -> ex.authenticationEntryPoint(
+                (req, res, e) -> {
+                    if (!isScriptRequest(req)) {
+                        loginPage.commence(req, res, e);
+                        return;
+                    }
+                    res.setStatus(401);
+                    res.setContentType("text/plain;charset=UTF-8");
+                    res.getWriter().write("หมดเวลาเข้าสู่ระบบ — ยังไม่ได้บันทึก กรุณา login ใหม่");
+                }))
             .logout(logout -> logout
                 .logoutSuccessUrl("/login?logout")
                 .permitAll()
             );
 
         return http.build();
+    }
+
+    /** PUT/PATCH/DELETE มาจากสคริปต์เสมอ (ฟอร์ม HTML ส่งไม่ได้) จึงครอบคลุมหน้าที่เปิดค้างไว้ก่อนมี session.js ด้วย */
+    static boolean isScriptRequest(jakarta.servlet.http.HttpServletRequest req) {
+        return req.getHeader("HX-Request") != null
+            || "XMLHttpRequest".equals(req.getHeader("X-Requested-With"))
+            || List.of("PUT", "PATCH", "DELETE").contains(req.getMethod());
     }
 
     @Bean
