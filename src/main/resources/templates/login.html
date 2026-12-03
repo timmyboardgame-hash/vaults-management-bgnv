@@ -189,6 +189,9 @@
         <div th:if="${param.error}" style="background:rgba(239,68,68,.1);border:1px solid rgba(239,68,68,.25);border-radius:8px;padding:.6rem .875rem;font-size:.8125rem;color:#fca5a5;margin-bottom:1rem;">
             <i class="bi bi-exclamation-circle me-1"></i>Invalid username or password.
         </div>
+        <div th:if="${param.expired}" style="background:rgba(245,158,11,.1);border:1px solid rgba(245,158,11,.3);border-radius:8px;padding:.6rem .875rem;font-size:.8125rem;color:#fcd34d;margin-bottom:1rem;">
+            <i class="bi bi-clock-history me-1"></i>หมดเวลาเข้าสู่ระบบ สิ่งที่ยังไม่ได้กดบันทึกจะหายไป กรุณา login ใหม่
+        </div>
         <div th:if="${param.logout}" style="background:rgba(34,197,94,.1);border:1px solid rgba(34,197,94,.25);border-radius:8px;padding:.6rem .875rem;font-size:.8125rem;color:#86efac;margin-bottom:1rem;">
             <i class="bi bi-check-circle me-1"></i>You have been signed out.
         </div>

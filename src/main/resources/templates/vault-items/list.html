@@ -102,15 +102,16 @@
                         </td>
                         <td th:text="${vi.createdAt != null ? #temporals.format(vi.createdAt, 'dd MMM yyyy') : '—'}">—</td>
                         <td @click.stop style="width:150px; white-space:nowrap">
+                            <!-- ค่าว่าง Thymeleaf จะไม่ใส่ data-* ให้เลย dataset จึงเป็น undefined แล้วถูกส่งไปบันทึกเป็นคำว่า "undefined" — ต้อง || '' -->
                             <button class="btn btn-ghost btn-sm"
                                     th:attr="data-id=${vi.id},data-serial=${vi.serialNumber != null ? vi.serialNumber : ''},data-vault=${vi.vaultId != null ? vi.vaultId : ''}"
-                                    @click="placeId = $el.dataset.id; placeSerial = $el.dataset.serial; placeVaultId = $el.dataset.vault; showPlace = true"
+                                    @click="placeId = $el.dataset.id; placeSerial = $el.dataset.serial || ''; placeVaultId = $el.dataset.vault || ''; showPlace = true"
                                     th:title="${vi.inVault()} ? 'ย้ายตู้' : 'ระบุตู้'">
                                 <i class="bi bi-box-seam" th:classappend="${vi.inVault()} ? '' : ' text-warning'"></i>
                             </button>
                             <button class="btn btn-ghost btn-sm"
                                     th:attr="data-id=${vi.id},data-tag=${vi.rfidTag != null ? vi.rfidTag : ''},data-serial=${vi.serialNumber != null ? vi.serialNumber : ''}"
-                                    @click="editTagId = $el.dataset.id; editTagValue = $el.dataset.tag; editSerialValue = $el.dataset.serial; showEditTag = true"
+                                    @click="editTagId = $el.dataset.id; editTagValue = $el.dataset.tag || ''; editSerialValue = $el.dataset.serial || ''; showEditTag = true"
                                     title="Edit Copy">
                                 <i class="bi bi-pencil"></i>
                             </button>
