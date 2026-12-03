@@ -56,6 +56,7 @@ public class BindingService {
     private final VaultItemRepository vaultItemRepository;
     private final BookingRepository bookingRepository;
     private final BookingService bookingService;
+    private final VaultStatusService vaultStatusService;
     private final List<String> sessionItemIds;
 
     public BindingService(BindingRepository bindingRepository,
@@ -64,6 +65,7 @@ public class BindingService {
                           VaultItemRepository vaultItemRepository,
                           BookingRepository bookingRepository,
                           BookingService bookingService,
+                          VaultStatusService vaultStatusService,
                           @Value("${session.item-ids:}") List<String> sessionItemIds) {
         this.bindingRepository = bindingRepository;
         this.agentRepository = agentRepository;
@@ -71,6 +73,7 @@ public class BindingService {
         this.vaultItemRepository = vaultItemRepository;
         this.bookingRepository = bookingRepository;
         this.bookingService = bookingService;
+        this.vaultStatusService = vaultStatusService;
         this.sessionItemIds = sessionItemIds;
     }
 
@@ -211,6 +214,9 @@ public class BindingService {
                     "vaultId");
         }
 
+        // มีใบต้องถอนสิทธิ์ที่ตู้ ตู้ต้องรับคำสั่งได้ ไม่งั้น PIN/QR ที่ยกเลิกแล้วยังเปิดตู้ได้
+        if (!open.isEmpty()) vaultStatusService.requireOnline(vaultId);
+
         mine.forEach(this::close);
         List<String> cancelled = open.stream().map(Booking::getBookingId).toList();
         cancelled.forEach(id -> bookingService.cancelWithReason(id, "Shop unbound from vault " + vaultId));
@@ -218,13 +224,19 @@ public class BindingService {
         return new UnbindVaultResponse(shopId, vaultId, cancelled);
     }
 
-    /** ตู้ทั้งหมดพร้อมสถานะการใช้งาน · usage = null ไม่กรอง */
+    /** ตู้ทั้งหมดพร้อมสถานะการใช้งานและสุขภาพ · usage / health = null ไม่กรอง */
     @Transactional(readOnly = true)
-    public List<VaultUsageResponse> listVaults(String usage) {
+    public List<VaultUsageResponse> listVaults(String usage, String health) {
         String wanted = usage == null || usage.isBlank() ? null : usage.trim().toUpperCase(Locale.ROOT);
         if (wanted != null && !Set.of("AVAILABLE", "BOUND", "DISABLED").contains(wanted)) {
             throw ApiCodeException.badRequest("INVALID_USAGE",
                     "Unknown usage: " + usage + " (allowed: AVAILABLE, BOUND, DISABLED)", "usage");
+        }
+        String wantedHealth = health == null || health.isBlank() ? null : health.trim().toUpperCase(Locale.ROOT);
+        if (wantedHealth != null && java.util.Arrays.stream(com.vault.dto.VaultHealth.values())
+                .noneMatch(h -> h.name().equals(wantedHealth))) {
+            throw ApiCodeException.badRequest("INVALID_HEALTH",
+                    "Unknown health: " + health + " (allowed: ONLINE, OFFLINE, LOCKDOWN, UNKNOWN)", "health");
         }
         // โหลด binding ทั้งชุดครั้งเดียว · เรียงใหม่สุดก่อน ตู้ที่ผูกหลายร้าน (ข้อมูลเก่า) แสดงร้านล่าสุด
         Map<String, String> shopByVault = new HashMap<>();
@@ -236,6 +248,7 @@ public class BindingService {
         return vaultRepository.findAllByDeletedAtIsNullOrderByCreatedAtDesc().stream()
                 .map(v -> toUsage(v, shopByVault.get(v.getVaultId())))
                 .filter(v -> wanted == null || wanted.equals(v.usage()))
+                .filter(v -> wantedHealth == null || wantedHealth.equals(v.health().name()))
                 .toList();
     }
 
@@ -267,10 +280,11 @@ public class BindingService {
     }
 
     /** ตู้ที่ทีมตู้ปิดไว้เป็น DISABLED เสมอ แม้ยังผูกร้านอยู่ — boundShopId ยังบอกว่าเป็นของใคร */
-    private static VaultUsageResponse toUsage(Vault v, String boundShopId) {
+    private VaultUsageResponse toUsage(Vault v, String boundShopId) {
         String usage = !"ENABLE".equals(v.getVaultStatus()) ? "DISABLED" : boundShopId != null ? "BOUND" : "AVAILABLE";
         return new VaultUsageResponse(v.getVaultId(), v.getThingName(), v.getVaultName(), v.getVaultStatus(),
-                v.getVaultSlot(), v.getDescription(), usage, boundShopId, v.getCreatedAt());
+                v.getVaultSlot(), v.getDescription(), usage, boundShopId,
+                vaultStatusService.health(v.getVaultId()), v.getCreatedAt());
     }
 
     @Transactional

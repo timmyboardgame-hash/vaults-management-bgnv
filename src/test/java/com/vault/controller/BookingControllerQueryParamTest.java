@@ -48,7 +48,7 @@ class BookingControllerQueryParamTest {
         BookingService service = new BookingService(bookings, mock(BookingStatusEventRepository.class), agents,
                 mock(VaultItemRepository.class), mock(BindingRepository.class),
                 new AwsIotService(Optional.empty(), Optional.empty(), new ObjectMapper()),
-                new BookingIdGenerator(bookings), List.of("SESSION-PASS"));
+                new BookingIdGenerator(bookings), new com.vault.service.VaultStatusService(mock(com.vault.repository.VaultStatusRepository.class), mock(com.vault.repository.VaultRepository.class), 35), List.of("SESSION-PASS"));
         BookingController controller = new BookingController(service);
         ReflectionTestUtils.setField(controller, "iotCallbackSecret", "test");
         mvc = MockMvcBuilders.standaloneSetup(controller)

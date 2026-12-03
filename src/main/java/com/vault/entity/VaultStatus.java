@@ -62,6 +62,16 @@ public class VaultStatus {
     @Column(name = "received_at", nullable = false)
     private LocalDateTime receivedAt;
 
+    /**
+     * ตั้งแต่เมื่อไรที่ AWS บอกว่าตู้หลุดการเชื่อมต่อ · null = ไม่ได้หลุด
+     * แยกจาก receivedAt ซึ่งเป็นเวลาที่ "ตู้พูดเอง" ครั้งล่าสุด
+     */
+    @Column(name = "offline_since")
+    private LocalDateTime offlineSince;
+
+    public LocalDateTime getOfflineSince() { return offlineSince; }
+    public void setOfflineSince(LocalDateTime offlineSince) { this.offlineSince = offlineSince; }
+
     public String getId() { return id; }
     public void setId(String id) { this.id = id; }
 

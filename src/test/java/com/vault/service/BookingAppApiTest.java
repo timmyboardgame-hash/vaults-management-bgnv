@@ -82,7 +82,7 @@ class BookingAppApiTest {
 
     private final BookingService service = new BookingService(
             bookings, events, agents, copies, bindings, iot,
-            new BookingIdGenerator(bookings), List.of(SESSION));
+            new BookingIdGenerator(bookings), new VaultStatusService(mock(com.vault.repository.VaultStatusRepository.class), mock(com.vault.repository.VaultRepository.class), 35), List.of(SESSION));
 
     // ───────────────────────────── fixtures ─────────────────────────────
 
