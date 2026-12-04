@@ -51,12 +51,14 @@ public class BindingWebController {
 
     @DeleteMapping("/{bindingId}")
     @ResponseBody
-    public ResponseEntity<Void> unbind(@PathVariable String bindingId) {
+    public ResponseEntity<String> unbind(@PathVariable String bindingId,
+                                         @RequestParam(defaultValue = "false") boolean force) {
         try {
-            bindingService.unbindAgentFromVault(bindingId);
+            bindingService.unbindAgentFromVault(bindingId, force);
         } catch (Exception e) {
             log.warn("[BINDING] Operation failed bindingId={} reason={}", bindingId, e.getMessage());
+            return ResponseEntity.status(409).body(e.getMessage());
         }
-        return ResponseEntity.ok().header("HX-Redirect", "/bindings").build();
+        return ResponseEntity.ok("ok");
     }
 }

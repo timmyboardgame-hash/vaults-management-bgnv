@@ -7,7 +7,8 @@ import java.time.LocalDateTime;
  *
  * usage คนละแกนกับสุขภาพตู้ (online/offline): ตู้ที่ว่างอาจดับอยู่ก็ได้
  *
- * @param usage       AVAILABLE = ยังไม่ผูกร้าน · BOUND = ผูกแล้ว · DISABLED = ทีมตู้ปิดไว้
+ * @param usage       AVAILABLE = ว่าง ผูกได้ · BOUND = ผูกแล้ว · CLEARING = ไม่มีร้านผูกแล้วแต่กล่องของร้านเดิมยังอยู่
+ *                    ร้านอื่นผูกไม่ได้จนกว่าจะเก็บออก (ร้านเดิมผูกกลับได้) · DISABLED = ทีมตู้ปิดไว้ ผูกและจองไม่ได้
  * @param boundShopId ร้านที่ผูกอยู่ · null ถ้าไม่มี
  * @param health      ONLINE · OFFLINE (จองไม่ได้) · LOCKDOWN (จองไม่ได้) · UNKNOWN = ยังไม่เคยรายงาน
  */

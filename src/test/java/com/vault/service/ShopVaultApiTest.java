@@ -67,6 +67,7 @@ class ShopVaultApiTest {
         final List<String> sent = new ArrayList<>();
         IotSpy() { super(Optional.empty(), Optional.empty(), new ObjectMapper()); }
         @Override public void publishBookingCancel(String thing, String id, String req) { sent.add("cancel:" + id); }
+        @Override public void publishForceUnlock(String thing, String req, String reason) { sent.add("unlock:" + reason); }
         @Override public void publishBookingEnd(String thing, String id, String req) { sent.add("end:" + id); }
     }
 
@@ -83,6 +84,8 @@ class ShopVaultApiTest {
     private AgentService shops;
     private BindingService service;
     private ShopClosingService closing;
+    private VaultClearingService clearing;
+    private final List<Object> published = new ArrayList<>();
     private BookingService booking;
     private VaultStatusService health;
     private MockMvc mvc;
@@ -98,6 +101,8 @@ class ShopVaultApiTest {
         shops = new AgentService(agents);
         service = new BindingService(bindings, agents, vaults, copies, bookings, booking, health, List.of(SESSION));
         closing = new ShopClosingService(agents, bindings, bookings, copies, booking, health, List.of(SESSION));
+        clearing = new VaultClearingService(service, booking, health, new VaultService(vaults, iot), vaults, copies,
+                agents, bindings, bookings, published::add, List.of(SESSION));
         mvc = MockMvcBuilders.standaloneSetup(new ShopController(shops, service, closing),
                         new com.vault.controller.AgentController(shops, closing))
                 .setControllerAdvice(new GlobalExceptionHandler()).build();
@@ -301,7 +306,7 @@ class ShopVaultApiTest {
         service.unbindFromApi("shop-a", "vault-1");
 
         assertThat(codeOf(() -> service.bindFromApi("shop-b", "vault-1"))).isEqualTo("VAULT_HAS_OTHER_SHOP_ITEMS");
-        assertThat(usageOf("vault-1")).isEqualTo("AVAILABLE");
+        assertThat(usageOf("vault-1")).isEqualTo("CLEARING");
 
         // เอากล่องออกแล้วผูกได้
         c.setDeletedAt(LocalDateTime.now());
@@ -424,7 +429,7 @@ class ShopVaultApiTest {
         assertThat(copies.findBySerial("OTHER-SHOP").orElseThrow().getStatus()).isEqualTo("ACTIVE");
         assertThat(copies.findBySerial("SESSION-1").orElseThrow().getStatus()).isEqualTo("ACTIVE");
         assertThat(bookings.findByBookingIdAndDeletedAtIsNull("other-shop").orElseThrow().getBookingStatus()).isEqualTo("ACTIVE");
-        assertThat(usageOf("vault-1")).isEqualTo("AVAILABLE");
+        assertThat(usageOf("vault-1")).isEqualTo("CLEARING");
         // ส่งซ้ำ = ร้านไม่มีแล้ว · ร้านอื่นผูกไม่ได้จนกว่าจะเก็บกล่องออก
         mvc.perform(delete("/api/v1/shops/shop-a")).andExpect(status().isNotFound());
         assertThat(codeOf(() -> service.bindFromApi("shop-b", "vault-1"))).isEqualTo("VAULT_HAS_OTHER_SHOP_ITEMS");
@@ -494,6 +499,188 @@ class ShopVaultApiTest {
         assertThat(closing.close("shop-a").copiesLeftInVault()).isEmpty();
         assertThat(copies.findBySerial("UNOWNED").orElseThrow().getStatus()).isEqualTo("ACTIVE");
         assertThat(service.getVault("vault-1").orElseThrow().boundShopId()).isEqualTo("shop-b");
+    }
+
+    // ───────────────────────────── เก็บของออก ─────────────────────────────
+
+    private List<String> idsToCollect() {
+        return clearing.list("vault-1").stream().map(VaultClearingService.Leftover::id).toList();
+    }
+
+    /** ว่าง → ผูก → ถอด (ของค้าง) → CLEARING → เก็บหมด → ว่าง → ร้านใหม่ผูกได้ */
+    @Test
+    void collectingEveryCopyMakesTheVaultAvailableAgain() {
+        service.bindFromApi("shop-a", "vault-1");
+        copy("OWNED", game, a);
+        copy("ADMIN-ADDED", game, null);
+        copy("SESSION-1", pass, null);
+        assertThat(clearing.list("vault-1")).as("ยังผูกอยู่ ไม่มีอะไรต้องเก็บ").isEmpty();
+        service.unbindFromApi("shop-a", "vault-1");
+
+        assertThat(service.listVaults("CLEARING", null)).hasSize(1);
+        assertThat(service.listVaults("AVAILABLE", null)).isEmpty();
+        assertThat(codeOf(() -> service.bindFromApi("shop-b", "vault-1"))).isEqualTo("VAULT_HAS_OTHER_SHOP_ITEMS");
+
+        List<String> ids = idsToCollect();
+        assertThat(ids).hasSize(2);
+        assertThat(clearing.collect("vault-1", ids.subList(0, 1))).isEqualTo(1);
+        assertThat(usageOf("vault-1")).isEqualTo("CLEARING");
+        assertThat(clearing.collect("vault-1", ids.subList(1, 2))).isZero();
+        em.flush();
+        em.clear();
+
+        assertThat(usageOf("vault-1")).isEqualTo("AVAILABLE");
+        assertThat(published).hasSize(2);
+        // กล่องยังเป็นของร้านเดิม รอเข้าตู้ใหม่ · กล่องที่ไม่เคยมีเจ้าของต้องถูกบันทึกเจ้าของไว้ ไม่งั้นหาที่มาไม่ได้อีก
+        for (String sn : List.of("OWNED", "ADMIN-ADDED")) {
+            VaultItem c = copies.findBySerial(sn).orElseThrow();
+            assertThat(c.isInVault()).isFalse();
+            assertThat(c.ownerAgentId()).isEqualTo("shop-a");
+            assertThat(c.getStatus()).isEqualTo("ACTIVE");
+        }
+        assertThat(copies.findBySerial("SESSION-1").orElseThrow().isInVault()).isTrue();
+        assertThat(service.bindFromApi("shop-b", "vault-1").usage()).isEqualTo("BOUND");
+    }
+
+    @Test
+    void theOldShopCanComeBackWithoutClearing() {
+        service.bindFromApi("shop-a", "vault-1");
+        copy("SN-1", game, null);
+        service.unbindFromApi("shop-a", "vault-1");
+
+        assertThat(service.bindFromApi("shop-a", "vault-1").usage()).isEqualTo("BOUND");
+        assertThat(clearing.list("vault-1")).isEmpty();
+    }
+
+    /** ร้านปิดไปแล้ว กล่องไม่มีเจ้าของให้รอ — เก็บแล้วลบออกจากระบบ */
+    @Test
+    void copiesOfAClosedShopAreRemovedWhenCollected() {
+        service.bindFromApi("shop-a", "vault-1");
+        copy("SN-1", game, a);
+        closing.close("shop-a");
+        em.flush();
+
+        assertThat(clearing.list("vault-1")).singleElement().matches(VaultClearingService.Leftover::shopClosed);
+        clearing.collect("vault-1", idsToCollect());
+        em.flush();
+
+        assertThat(copies.findBySerial("SN-1")).isEmpty();
+        assertThat(usageOf("vault-1")).isEqualTo("AVAILABLE");
+    }
+
+    /** admin เตรียมกล่องให้ร้านถัดไปหลังตู้ว่างแล้ว — ต้องไม่เด้งกลับเป็น CLEARING ของร้านเดิม */
+    @Test
+    void stockAddedAfterTheOldShopLeftIsNotLeftovers() throws Exception {
+        service.bindFromApi("shop-a", "vault-1");
+        service.unbindFromApi("shop-a", "vault-1");
+        Thread.sleep(20);
+        copy("NEW-STOCK", game, null);
+
+        assertThat(usageOf("vault-1")).isEqualTo("AVAILABLE");
+        assertThat(service.bindFromApi("shop-b", "vault-1").usage()).isEqualTo("BOUND");
+    }
+
+    @Test
+    void theDoorOpensOnlyForAnUnboundReachableVaultWithLeftovers() {
+        service.bindFromApi("shop-a", "vault-1");
+        copy("SN-1", game, a);
+        assertThat(codeOf(() -> clearing.openDoor("vault-1"))).isEqualTo("NOTHING_TO_CLEAR");
+        service.unbindFromApi("shop-a", "vault-1");
+
+        vaultIs("normal", LocalDateTime.now().minusMinutes(5));
+        assertThat(codeOf(() -> clearing.openDoor("vault-1"))).isEqualTo("VAULT_OFFLINE");
+        assertThat(iot.sent).isEmpty();
+
+        vaultIs("normal", null);
+        clearing.openDoor("vault-1");
+        assertThat(iot.sent).singleElement().asString().startsWith("unlock:").contains("shop-a");
+        assertThat(usageOf("vault-1")).as("เปิดประตูอย่างเดียวไม่ถือว่าเก็บแล้ว").isEqualTo("CLEARING");
+    }
+
+    /** ถอดแบบบังคับทั้งที่ลูกค้ายังถือกล่อง — กล่องนั้นเก็บไม่ได้จนกว่าจะคืน กล่องอื่นเก็บได้ */
+    @Test
+    void aCopyStillWithACustomerCannotBeCollected() {
+        service.bindFromApi("shop-a", "vault-1");
+        copy("SN-out", game, a);
+        copy("IN-VAULT", game, a);
+        booked(a, "out", game, "ACTIVE");
+        booked(a, "waiting", game, "CONFIRMED");
+        String bindingId = bindings.findActiveByVaultId("vault-1").get(0).getId();
+
+        assertThat(codeOf(() -> service.unbindAgentFromVault(bindingId, false))).isEqualTo("VAULT_HAS_ITEMS_OUT");
+        service.unbindAgentFromVault(bindingId, true);
+
+        assertThat(iot.sent).containsExactly("cancel:waiting");
+        assertThat(bookings.findByBookingIdAndDeletedAtIsNull("out").orElseThrow().getBookingStatus()).isEqualTo("ACTIVE");
+        assertThat(clearing.list("vault-1")).filteredOn(VaultClearingService.Leftover::withCustomer)
+                .extracting(VaultClearingService.Leftover::serialNumber).containsExactly("SN-out");
+        assertThat(codeOf(() -> clearing.collect("vault-1", idsToCollect()))).isEqualTo("COPY_HAS_ACTIVE_BOOKING");
+        assertThat(copies.findBySerial("IN-VAULT").orElseThrow().isInVault()).as("ไม่ผ่านต้องไม่เก็บบางส่วน").isTrue();
+
+        iotEvent("out", "booking_returned", null);
+        assertThat(clearing.collect("vault-1", idsToCollect())).isZero();
+        assertThat(usageOf("vault-1")).isEqualTo("AVAILABLE");
+    }
+
+    @Test
+    void collectRejectsNothingSelectedAndCopiesOfAnotherVault() {
+        service.bindFromApi("shop-a", "vault-1");
+        copy("SN-1", game, a);
+        service.unbindFromApi("shop-a", "vault-1");
+
+        assertThat(codeOf(() -> clearing.collect("vault-1", List.of()))).isEqualTo("COPIES_REQUIRED");
+        assertThat(codeOf(() -> clearing.collect("vault-1", List.of("someone-elses")))).isEqualTo("COPY_NOT_FOUND");
+    }
+
+    // ───────────────────────────── ปิดตู้ / ลบตู้ ─────────────────────────────
+
+    /** ปิดตู้แล้วจองใหม่ไม่ได้ แต่ใบเดิมยังอยู่ และคืนของได้ */
+    @Test
+    void aDisabledVaultTakesNoNewBookingsButKeepsExistingOnes() {
+        service.bindFromApi("shop-a", "vault-1");
+        copy("SN-1", game, a);
+        booked(a, "before", game, "CONFIRMED");
+        vault.setVaultStatus("DISABLE");
+        em.persistAndFlush(vault);
+
+        assertThat(codeOf(() -> booking.createBooking("shop-a", tomorrow()))).isEqualTo("VAULT_DISABLED");
+        assertThat(usageOf("vault-1")).isEqualTo("DISABLED");
+        assertThat(booking.openBookingsOfVault("vault-1")).extracting(b -> b.bookingId()).containsExactly("before");
+        iotEvent("before", "booking_picked_up", null);
+        iotEvent("before", "booking_returned", null);
+        assertThat(booking.getBooking("before").orElseThrow().bookingStatus()).isEqualTo("RETURNED");
+    }
+
+    @Test
+    void aVaultInUseIsDeletedOnlyByForce() {
+        service.bindFromApi("shop-a", "vault-1");
+        copy("SN-1", game, null);
+        copy("SESSION-1", pass, null);
+        booked(a, "waiting", game, "CONFIRMED");
+        booked(a, "out", game, "ACTIVE");
+
+        assertThat(codeOf(() -> clearing.deleteVault("vault-1", false))).isEqualTo("VAULT_IN_USE");
+        assertThat(iot.sent).isEmpty();
+
+        clearing.deleteVault("vault-1", true);
+        em.flush();
+        em.clear();
+
+        assertThat(service.getVault("vault-1")).isEmpty();
+        assertThat(bindings.findActiveByVaultId("vault-1")).isEmpty();
+        assertThat(iot.sent).containsExactly("cancel:waiting");
+        VaultItem c = copies.findBySerial("SN-1").orElseThrow();
+        assertThat(c.isInVault()).isFalse();
+        assertThat(c.ownerAgentId()).isEqualTo("shop-a");
+        assertThat(copies.findBySerial("SESSION-1")).isEmpty();
+        assertThat(bookings.findByBookingIdAndDeletedAtIsNull("out").orElseThrow().getBookingStatus()).isEqualTo("ACTIVE");
+    }
+
+    @Test
+    void anEmptyUnboundVaultCanBeDeleted() {
+        copy("SESSION-1", pass, null);
+        clearing.deleteVault("vault-1", false);
+        assertThat(service.getVault("vault-1")).isEmpty();
     }
 
     // ───────────────────────────── ตู้ดับ / ล็อก ─────────────────────────────

@@ -2,7 +2,9 @@ package com.vault.controller.web;
 
 import com.vault.dto.CreateVaultRequest;
 import com.vault.service.BindingService;
+import com.vault.service.BookingService;
 import com.vault.service.ItemService;
+import com.vault.service.VaultClearingService;
 import com.vault.service.VaultItemService;
 import com.vault.service.VaultService;
 import org.slf4j.Logger;
@@ -11,6 +13,8 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Controller;
 import org.springframework.ui.Model;
 import org.springframework.web.bind.annotation.*;
+
+import java.util.List;
 
 @Controller
 @RequestMapping("/vaults")
@@ -24,11 +28,16 @@ public class VaultWebController {
     private final BindingService bindingService;
     private final com.vault.service.VaultStatusService vaultStatusService;
     private final com.vault.service.VaultInventoryService vaultInventoryService;
+    private final VaultClearingService vaultClearingService;
+    private final BookingService bookingService;
 
     public VaultWebController(VaultService vaultService, VaultItemService vaultItemService,
                               ItemService itemService, BindingService bindingService,
                               com.vault.service.VaultStatusService vaultStatusService,
-                              com.vault.service.VaultInventoryService vaultInventoryService) {
+                              com.vault.service.VaultInventoryService vaultInventoryService,
+                              VaultClearingService vaultClearingService, BookingService bookingService) {
+        this.vaultClearingService = vaultClearingService;
+        this.bookingService = bookingService;
         this.vaultInventoryService = vaultInventoryService;
         this.vaultService = vaultService;
         this.vaultItemService = vaultItemService;
@@ -42,18 +51,16 @@ public class VaultWebController {
                        @RequestParam(required = false) String search,
                        @RequestParam(required = false) String binding,
                        @RequestHeader(value = "HX-Request", required = false) String htmx) {
-        var boundVaultIds = bindingService.listAll().stream()
-                .map(b -> b.vaultId())
-                .collect(java.util.stream.Collectors.toSet());
+        var usageById = bindingService.listVaults(null, null).stream()
+                .collect(java.util.stream.Collectors.toMap(v -> v.vaultId(), v -> v));
 
         var vaults = vaultService.searchVaults(search).stream()
-                .filter(v -> switch (binding == null ? "" : binding) {
-                    case "AVAILABLE"   -> !boundVaultIds.contains(v.vaultId());
-                    case "UNAVAILABLE" ->  boundVaultIds.contains(v.vaultId());
-                    default            -> true;
-                }).toList();
+                .filter(v -> usageById.containsKey(v.vaultId()))
+                .filter(v -> binding == null || binding.isBlank() || binding.equals(usageById.get(v.vaultId()).usage()))
+                .toList();
 
         model.addAttribute("vaults", vaults);
+        model.addAttribute("usageById", usageById);
         model.addAttribute("currentBinding", binding != null ? binding : "");
         return htmx != null ? "vaults/list :: vaults-tbody" : "vaults/list";
     }
@@ -66,6 +73,9 @@ public class VaultWebController {
             model.addAttribute("vaultItems", vaultItems);
             model.addAttribute("boundAgents", bindingService.listByVault(vaultId));
             model.addAttribute("deviceStatus", vaultStatusService.view(vaultId));
+            model.addAttribute("usage", bindingService.getVault(vaultId).orElseThrow());
+            model.addAttribute("leftovers", vaultClearingService.list(vaultId));
+            model.addAttribute("openBookings", bookingService.openBookingsOfVault(vaultId));
 
             // เฉพาะ item ที่ยังไม่มี active VaultItem เลย — นับกล่องที่ลงทะเบียนไว้แต่ยังไม่เข้าตู้ด้วย
             // ของที่ลงทะเบียนมาแล้วควรเอากล่องนั้นเข้าตู้ ไม่ใช่สร้างกล่องใหม่ซ้อนเข้าไปอีกใบ
@@ -129,6 +139,30 @@ public class VaultWebController {
             return ResponseEntity.ok().header("HX-Redirect", "/vaults").build();
         } catch (Exception e) {
             return ResponseEntity.badRequest().body(e.getMessage());
+        }
+    }
+
+    /** เปิดประตูให้เก็บกล่องของร้านเดิม — เฉพาะตู้ที่ไม่มีร้านผูกแล้ว */
+    @PostMapping("/{vaultId}/clearing/open-door")
+    @ResponseBody
+    public ResponseEntity<String> openDoorForClearing(@PathVariable String vaultId) {
+        try {
+            vaultClearingService.openDoor(vaultId);
+            return ResponseEntity.ok("ส่งคำสั่งเปิดประตูแล้ว ปิดประตูภายใน 60 วินาที ถ้าเก็บไม่ทันกดเปิดใหม่ได้");
+        } catch (Exception e) {
+            return ResponseEntity.status(409).body(e.getMessage());
+        }
+    }
+
+    /** ยืนยันว่าเก็บกล่องที่เลือกออกจากตู้แล้ว */
+    @PostMapping("/{vaultId}/clearing/collect")
+    @ResponseBody
+    public ResponseEntity<String> collect(@PathVariable String vaultId, @RequestParam List<String> copyIds) {
+        try {
+            vaultClearingService.collect(vaultId, copyIds);
+            return ResponseEntity.ok("ok");
+        } catch (Exception e) {
+            return ResponseEntity.status(409).body(e.getMessage());
         }
     }
 
@@ -198,12 +232,14 @@ public class VaultWebController {
 
     @DeleteMapping("/{vaultId}")
     @ResponseBody
-    public ResponseEntity<Void> delete(@PathVariable String vaultId) {
+    public ResponseEntity<String> delete(@PathVariable String vaultId,
+                                         @RequestParam(defaultValue = "false") boolean force) {
         try {
-            vaultService.deleteVault(vaultId);
+            vaultClearingService.deleteVault(vaultId, force);
         } catch (Exception e) {
             log.warn("[VAULT] Operation failed vaultId={} reason={}", vaultId, e.getMessage());
+            return ResponseEntity.status(409).body(e.getMessage());
         }
-        return ResponseEntity.ok().header("HX-Redirect", "/vaults").build();
+        return ResponseEntity.ok("ok");
     }
 }

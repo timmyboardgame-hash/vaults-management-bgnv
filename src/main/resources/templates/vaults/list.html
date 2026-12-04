@@ -9,6 +9,16 @@
     <div th:replace="~{fragments/layout :: sidebar('vaults')}"></div>
 
     <main class="main-content" x-data="{ showCreate: false, showDelete: false, deleteId: '', showEdit: false, ed: {},
+        remove(force) {
+            this.showDelete = false;
+            fetch('/vaults/' + this.deleteId + (force ? '?force=true' : ''), {method:'DELETE'}).then(r => {
+                if (r.ok) return window.location = '/vaults';
+                r.text().then(t => {
+                    if (!force && confirm(t + '\n\nบังคับลบเลยไหม? ระบบจะถอดร้าน ยกเลิก booking ที่ยังไม่มีคนมารับ และเอากล่องออกจากตู้ให้')) this.remove(true);
+                    else if (force) alert(t);
+                });
+            });
+        },
         saveEdit() {
             this.showEdit = false;
             const p = new URLSearchParams({
@@ -52,9 +62,11 @@
                     hx-swap="outerHTML"
                     hx-include="[name='search']"
                     th:value="${currentBinding}">
-                <option value=""            th:selected="${currentBinding == ''}">All Bindings</option>
-                <option value="AVAILABLE"   th:selected="${currentBinding == 'AVAILABLE'}">Available (no agent)</option>
-                <option value="UNAVAILABLE" th:selected="${currentBinding == 'UNAVAILABLE'}">Bound to agent</option>
+                <option value=""          th:selected="${currentBinding == ''}">ทุกการใช้งาน</option>
+                <option value="AVAILABLE" th:selected="${currentBinding == 'AVAILABLE'}">AVAILABLE — ว่าง</option>
+                <option value="BOUND"     th:selected="${currentBinding == 'BOUND'}">BOUND — มีร้านผูก</option>
+                <option value="CLEARING"  th:selected="${currentBinding == 'CLEARING'}">CLEARING — รอเก็บของ</option>
+                <option value="DISABLED"  th:selected="${currentBinding == 'DISABLED'}">DISABLED — ปิดไว้</option>
             </select>
         </div>
 
@@ -66,7 +78,7 @@
                         <th>Vault ID</th>
                         <th>Name</th>
                         <th>Slots</th>
-                        <th>Status</th>
+                        <th>การใช้งาน</th>
                         <th>Created</th>
                         <th></th>
                     </tr>
@@ -86,8 +98,9 @@
                         </td>
                         <td>
                             <span class="badge rounded-pill"
-                                  th:text="${vault.vaultStatus}"
-                                  th:classappend="'badge-' + ${vault.vaultStatus}">—</span>
+                                  th:with="u=${usageById[vault.vaultId]}"
+                                  th:text="${u.usage}"
+                                  th:classappend="'badge-' + ${u.usage}">—</span>
                         </td>
                         <td th:text="${vault.createdAt != null ? #temporals.format(vault.createdAt, 'dd/MM/yyyy') : '—'}">—</td>
                         <td @click.stop style="width:110px; white-space:nowrap">
@@ -193,7 +206,7 @@
                 <div class="modal-footer">
                     <button class="btn btn-secondary btn-sm" @click="showDelete = false">Cancel</button>
                     <button class="btn btn-danger btn-sm"
-                            @click="showDelete = false; fetch('/vaults/' + deleteId, {method:'DELETE'}).then(() => window.location = '/vaults')">
+                            @click="remove(false)">
                         Delete
                     </button>
                 </div>
