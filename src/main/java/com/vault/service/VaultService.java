@@ -20,7 +20,7 @@ import java.util.UUID;
 public class VaultService {
 
     private static final Logger log = LoggerFactory.getLogger(VaultService.class);
-    private static final Set<Integer> VALID_SLOTS = Set.of(8, 16, 24, 32);
+    static final Set<Integer> VALID_SLOTS = Set.of(8, 16, 24, 32);
 
     private final VaultRepository vaultRepository;
     private final AwsIotService   awsIotService;

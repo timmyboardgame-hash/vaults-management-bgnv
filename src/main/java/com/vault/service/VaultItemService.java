@@ -24,6 +24,7 @@ public class VaultItemService {
     private final VaultRepository vaultRepository;
     private final ItemRepository itemRepository;
     private final com.vault.repository.BookingRepository bookingRepository;
+    private final VaultSlotService vaultSlotService;
 
     /** แจ้งว่าของในตู้เปลี่ยน — ตัว sync รอ commit แล้วส่งรายการแท็กไปให้ตู้ */
     private final org.springframework.context.ApplicationEventPublisher events;
@@ -32,12 +33,14 @@ public class VaultItemService {
                             VaultRepository vaultRepository,
                             ItemRepository itemRepository,
                             com.vault.repository.BookingRepository bookingRepository,
+                            VaultSlotService vaultSlotService,
                             org.springframework.context.ApplicationEventPublisher events) {
         this.events = events;
         this.vaultItemRepository = vaultItemRepository;
         this.vaultRepository = vaultRepository;
         this.itemRepository = itemRepository;
         this.bookingRepository = bookingRepository;
+        this.vaultSlotService = vaultSlotService;
     }
 
     public List<VaultItemResponse> listByVault(String vaultId) {
@@ -83,6 +86,7 @@ public class VaultItemService {
 
         String tag = VaultItem.normaliseTag(rfidTag);
         requireTagFree(tag, null);
+        vaultSlotService.requireRoom(vault, item);
 
         VaultItem vaultItem = new VaultItem();
         vaultItem.setVault(vault);
@@ -115,6 +119,10 @@ public class VaultItemService {
         } else {
             Vault vault = vaultRepository.findByVaultIdAndDeletedAtIsNull(vaultId)
                     .orElseThrow(() -> new IllegalArgumentException("Vault not found: " + vaultId));
+            // เลือกตู้เดิมซ้ำไม่กินที่เพิ่ม
+            if (vaultBefore == null || !vault.getVaultId().equals(vaultBefore.getVaultId())) {
+                vaultSlotService.requireRoom(vault, vi.getItem());
+            }
             vi.setVault(vault);
         }
 

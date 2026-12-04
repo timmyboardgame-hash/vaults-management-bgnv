@@ -25,10 +25,14 @@ public class AgentWebController {
     private final VaultItemService vaultItemService;
     private final VaultService vaultService;
 
+    private final com.vault.service.VaultSlotService vaultSlotService;
+
     public AgentWebController(AgentService agentService,
                                BindingService bindingService,
                                VaultItemService vaultItemService,
-                               VaultService vaultService) {
+                               VaultService vaultService,
+                              com.vault.service.VaultSlotService vaultSlotService) {
+        this.vaultSlotService = vaultSlotService;
         this.agentService = agentService;
         this.bindingService = bindingService;
         this.vaultItemService = vaultItemService;
@@ -68,6 +72,7 @@ public class AgentWebController {
                         v.vaultName(),
                         v.vaultStatus(),
                         v.vaultSlot() != null ? v.vaultSlot() : 0,
+                        vaultSlotService.used(v.vaultId()),
                         vaultItemService.listByVault(v.vaultId())
                 )).orElse(null))
                 .filter(v -> v != null)

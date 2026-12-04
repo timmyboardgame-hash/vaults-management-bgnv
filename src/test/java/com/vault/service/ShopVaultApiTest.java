@@ -74,6 +74,7 @@ class ShopVaultApiTest {
     @Autowired TestEntityManager em;
     @Autowired AgentRepository agents;
     @Autowired VaultRepository vaults;
+    @Autowired com.vault.repository.ItemRepository items;
     @Autowired com.vault.repository.VaultStatusRepository statuses;
     @Autowired BindingRepository bindings;
     @Autowired BookingRepository bookings;
@@ -85,6 +86,9 @@ class ShopVaultApiTest {
     private BindingService service;
     private ShopClosingService closing;
     private VaultClearingService clearing;
+    private VaultSlotService slots;
+    private GameCopyService copyApi;
+    private VaultItemService adminItems;
     private final List<Object> published = new ArrayList<>();
     private BookingService booking;
     private VaultStatusService health;
@@ -99,10 +103,13 @@ class ShopVaultApiTest {
         booking = new BookingService(bookings, events, agents, copies, bindings, iot,
                 new BookingIdGenerator(bookings), health, List.of(SESSION));
         shops = new AgentService(agents);
-        service = new BindingService(bindings, agents, vaults, copies, bookings, booking, health, List.of(SESSION));
+        slots = new VaultSlotService(copies, vaults, List.of(SESSION));
+        service = new BindingService(bindings, agents, vaults, copies, bookings, booking, health, slots, List.of(SESSION));
         closing = new ShopClosingService(agents, bindings, bookings, copies, booking, health, List.of(SESSION));
         clearing = new VaultClearingService(service, booking, health, new VaultService(vaults, iot), vaults, copies,
                 agents, bindings, bookings, published::add, List.of(SESSION));
+        copyApi = new GameCopyService(copies, vaults, agents, items, bindings, bookings, slots, published::add, () -> copyApi);
+        adminItems = new VaultItemService(copies, vaults, items, bookings, slots, published::add);
         mvc = MockMvcBuilders.standaloneSetup(new ShopController(shops, service, closing),
                         new com.vault.controller.AgentController(shops, closing))
                 .setControllerAdvice(new GlobalExceptionHandler()).build();
@@ -499,6 +506,128 @@ class ShopVaultApiTest {
         assertThat(closing.close("shop-a").copiesLeftInVault()).isEmpty();
         assertThat(copies.findBySerial("UNOWNED").orElseThrow().getStatus()).isEqualTo("ACTIVE");
         assertThat(service.getVault("vault-1").orElseThrow().boundShopId()).isEqualTo("shop-b");
+    }
+
+    // ───────────────────────────── จำนวนช่อง ─────────────────────────────
+
+    private static com.vault.dto.RegisterGameCopyRequest register(String serial, String vaultId, String itemId) {
+        return new com.vault.dto.RegisterGameCopyRequest(serial, "TAG-" + serial, vaultId,
+                new com.vault.dto.RegisterGameCopyRequest.ItemPayload(itemId, itemId, itemId, null, null, null, null, null, null, null));
+    }
+
+    private void fill(int n) {
+        for (int i = 1; i <= n; i++) copy("FILL-" + i, game, null);
+    }
+
+    @Test
+    void theVaultShowsHowManySlotsAreLeft() {
+        fill(3);
+        copy("SESSION-1", pass, null);
+
+        VaultUsageResponse v = service.bindFromApi("shop-a", "vault-1");
+        assertThat(v.vaultSlot()).isEqualTo(8);
+        assertThat(v.usedSlots()).as("บัตรเหมาไม่กินช่อง").isEqualTo(3);
+        assertThat(v.freeSlots()).isEqualTo(5);
+        assertThat(service.listShopVaults("shop-a")).singleElement().matches(x -> x.freeSlots() == 5);
+    }
+
+    /** ทุกทางที่ใส่กล่องเข้าตู้ได้ต้องติดเพดานเดียวกัน */
+    @Test
+    void aFullVaultTakesNoMoreCopiesFromAnyDirection() {
+        service.bindFromApi("shop-a", "vault-1");
+        vault("vault-2", "ENABLE");
+        service.bindFromApi("shop-a", "vault-2");
+        fill(7);
+        assertThat(copyApi.register("shop-a", register("LAST", "vault-1", "CATAN")).copy().vaultId()).isEqualTo("vault-1");
+        copyApi.register("shop-a", register("ELSEWHERE", "vault-2", "CATAN"));
+        em.flush();
+
+        assertThat(codeOf(() -> copyApi.register("shop-a", register("SN-9", "vault-1", "CATAN")))).isEqualTo("VAULT_FULL");
+        assertThat(codeOf(() -> copyApi.update("ELSEWHERE", new com.vault.dto.UpdateGameCopyRequest("vault-1", null)))).isEqualTo("VAULT_FULL");
+        assertThat(codeOf(() -> adminItems.bindItemToVault("vault-1", "CATAN", "SN-10", null))).isEqualTo("VAULT_FULL");
+        String elsewhere = copies.findBySerial("ELSEWHERE").orElseThrow().getId();
+        assertThat(codeOf(() -> adminItems.assignVault(elsewhere, "vault-1"))).isEqualTo("VAULT_FULL");
+        assertThat(slots.used("vault-1")).isEqualTo(8);
+
+        // ส่งซ้ำของที่อยู่ในตู้แล้ว และบัตรเหมา ไม่กินที่เพิ่ม
+        assertThat(copyApi.register("shop-a", register("LAST", "vault-1", "CATAN")).created()).isFalse();
+        adminItems.assignVault(copies.findBySerial("LAST").orElseThrow().getId(), "vault-1");
+        assertThat(adminItems.bindItemToVault("vault-1", SESSION, "SESSION-1", null).serialNumber()).isEqualTo("SESSION-1");
+
+        // เอาออกหนึ่งใบ ใส่ได้หนึ่งใบ
+        copyApi.delete("LAST");
+        em.flush();
+        assertThat(copyApi.register("shop-a", register("SN-9", "vault-1", "CATAN")).created()).isTrue();
+    }
+
+    /** แอปไม่ได้ระบุตู้ ระบบเลือกตู้เดียวของร้านให้ — ตู้เต็มยังลงทะเบียนได้ แต่ยังไม่เข้าตู้ */
+    @Test
+    void registeringWithoutAVaultStillWorksWhenTheOnlyVaultIsFull() {
+        service.bindFromApi("shop-a", "vault-1");
+        fill(8);
+
+        var c = copyApi.register("shop-a", register("SN-9", null, "CATAN")).copy();
+        assertThat(c.placement()).isEqualTo("UNASSIGNED");
+        assertThat(c.bookable()).isFalse();
+    }
+
+    /** ตู้ 002 บน production: 8 ช่อง 12 กล่อง — ใช้งานต่อได้ แค่เพิ่มไม่ได้จนกว่าจะแก้จำนวนช่อง */
+    @Test
+    void aVaultAlreadyOverItsLimitKeepsWorking() {
+        service.bindFromApi("shop-a", "vault-1");
+        fill(12);
+
+        VaultUsageResponse v = service.getVault("vault-1").orElseThrow();
+        assertThat(v.usedSlots()).isEqualTo(12);
+        assertThat(v.freeSlots()).isZero();
+        assertThat(copyApi.listByShop("shop-a", null, null, null)).hasSize(12).allMatch(c -> "vault-1".equals(c.vaultId()));
+
+        slots.changeSlots("vault-1", 8);   // แก้ชื่อตู้โดยไม่แตะช่อง ต้องบันทึกได้
+        assertThat(codeOf(() -> slots.changeSlots("vault-1", 10))).isEqualTo("INVALID_SLOTS");
+        slots.changeSlots("vault-1", 16);
+        assertThat(service.getVault("vault-1").orElseThrow().freeSlots()).isEqualTo(4);
+        assertThat(codeOf(() -> slots.changeSlots("vault-1", 8))).isEqualTo("VAULT_FULL");
+    }
+
+    // ───────────────────────────── กล่องที่ admin ใส่ไว้ (ไม่มีเจ้าของบันทึก) ─────────────────────────────
+
+    /** เดิมร้านที่มีของเต็มตู้เรียกแล้วได้ลิสต์ว่าง เพราะกล่องไม่มีเจ้าของบันทึกไว้ */
+    @Test
+    void aShopSeesCopiesTheAdminPutInItsVault() {
+        service.bindFromApi("shop-a", "vault-1");
+        copy("ADMIN", game, null);
+        copy("SESSION-1", pass, null);
+        copyApi.register("shop-a", register("OWN", null, "CATAN"));
+        vault("vault-2", "ENABLE");
+        service.bindFromApi("shop-a", "vault-2");
+        copyApi.register("shop-a", register("IN-2", "vault-2", "CATAN"));
+        em.flush();
+
+        assertThat(copyApi.listByShop("shop-a", null, null, null)).extracting(c -> c.serialNumber())
+                .containsExactlyInAnyOrder("ADMIN", "OWN", "IN-2");
+        assertThat(copyApi.listByShop("shop-a", null, null, "vault-1")).extracting(c -> c.serialNumber())
+                .containsExactlyInAnyOrder("ADMIN", "OWN");
+        assertThat(copyApi.listByShop("shop-b", null, null, null)).isEmpty();
+        assertThat(copyApi.getBySerial("ADMIN").orElseThrow().shopId()).isEqualTo("shop-a");
+        assertThat(copyApi.getBySerial("SESSION-1").orElseThrow().shopId()).isNull();
+    }
+
+    /** ย้ายกล่องที่ไม่มีเจ้าของผ่าน API ได้ และต้องบันทึกเจ้าของไว้ ไม่งั้นพอออกจากตู้เดิมจะหาที่มาไม่ได้ */
+    @Test
+    void movingOrReRegisteringAnAdminCopyRecordsItsOwner() {
+        service.bindFromApi("shop-a", "vault-1");
+        vault("vault-2", "ENABLE");
+        service.bindFromApi("shop-a", "vault-2");
+        copy("MOVE", game, null);
+        copy("AGAIN", game, null).setRfidTag("TAG-AGAIN");
+        em.flush();
+
+        copyApi.update("MOVE", new com.vault.dto.UpdateGameCopyRequest("vault-2", null));
+        assertThat(copyApi.register("shop-a", register("AGAIN", "vault-1", "CATAN")).created()).isFalse();
+        assertThat(codeOf(() -> copyApi.register("shop-b", register("AGAIN", null, "CATAN")))).isEqualTo("SERIAL_ALREADY_REGISTERED");
+
+        assertThat(copies.findBySerial("MOVE").orElseThrow().ownerAgentId()).isEqualTo("shop-a");
+        assertThat(copies.findBySerial("AGAIN").orElseThrow().ownerAgentId()).isEqualTo("shop-a");
     }
 
     // ───────────────────────────── เก็บของออก ─────────────────────────────

@@ -47,13 +47,14 @@ public class GameCopyController {
         return ResponseEntity.ok(gameCopyService.registerBatch(shopId, req));
     }
 
-    /** กล่องของร้านตัวเอง · กรองได้ด้วย ?placement=UNASSIGNED หรือ ?itemId= */
+    /** กล่องของร้านตัวเอง · กรองได้ด้วย ?vaultId= ?placement=UNASSIGNED หรือ ?itemId= */
     @GetMapping("/shops/{shopId}/game-copies")
     public ResponseEntity<List<GameCopyResponse>> listByShop(
             @PathVariable String shopId,
             @RequestParam(required = false) String placement,
-            @RequestParam(required = false) String itemId) {
-        return ResponseEntity.ok(gameCopyService.listByShop(shopId, placement, itemId));
+            @RequestParam(required = false) String itemId,
+            @RequestParam(required = false) String vaultId) {
+        return ResponseEntity.ok(gameCopyService.listByShop(shopId, placement, itemId, vaultId));
     }
 
     @GetMapping("/game-copies/{serialNumber}")

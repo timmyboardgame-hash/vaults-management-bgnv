@@ -30,12 +30,15 @@ public class VaultWebController {
     private final com.vault.service.VaultInventoryService vaultInventoryService;
     private final VaultClearingService vaultClearingService;
     private final BookingService bookingService;
+    private final com.vault.service.VaultSlotService vaultSlotService;
 
     public VaultWebController(VaultService vaultService, VaultItemService vaultItemService,
                               ItemService itemService, BindingService bindingService,
                               com.vault.service.VaultStatusService vaultStatusService,
                               com.vault.service.VaultInventoryService vaultInventoryService,
-                              VaultClearingService vaultClearingService, BookingService bookingService) {
+                              VaultClearingService vaultClearingService, BookingService bookingService,
+                              com.vault.service.VaultSlotService vaultSlotService) {
+        this.vaultSlotService = vaultSlotService;
         this.vaultClearingService = vaultClearingService;
         this.bookingService = bookingService;
         this.vaultInventoryService = vaultInventoryService;
@@ -221,8 +224,10 @@ public class VaultWebController {
             @RequestParam(required = false) String vaultName,
             @RequestParam(required = false) String vaultStatus,
             @RequestParam(required = false) String description,
-            @RequestParam(required = false) String thingName) {
+            @RequestParam(required = false) String thingName,
+            @RequestParam(required = false) Integer vaultSlot) {
         try {
+            if (vaultSlot != null) vaultSlotService.changeSlots(vaultId, vaultSlot);
             vaultService.updateVault(vaultId, vaultName, vaultStatus, description, thingName);
             return ResponseEntity.ok().header("HX-Redirect", "/vaults/" + vaultId).build();
         } catch (Exception e) {
