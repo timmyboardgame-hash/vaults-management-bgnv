@@ -253,6 +253,11 @@ public class BookingService {
             .orElseThrow(() -> ApiCodeException.conflict("VAULT_NOT_BOUND_TO_SHOP",
                 "Agent " + agentId + " is not bound to vault " + vaultId, null));
 
+        // ทีมตู้ปิดตู้ไว้ (ซ่อม ย้าย) — ใบที่จองไว้ก่อนปิดยังใช้ได้ admin เลือกยกเลิกเองจากหน้าตู้
+        if (!vaultItem.getVault().isEnabled()) {
+            throw ApiCodeException.conflict("VAULT_DISABLED", "Vault " + vaultId + " is disabled", "vaultId");
+        }
+
         // คำสั่งสร้างใบส่งไปตู้ตอนนี้เลย แม้จองล่วงหน้า — ตู้ดับอยู่คำสั่งไม่ถึง ลูกค้าไปถึงแล้วเปิดไม่ได้
         vaultStatusService.requireBookable(vaultId);
 
@@ -767,6 +772,25 @@ public class BookingService {
             log.warn("[BOOKING] Session booking={} vault={} starting while copies are still out: {}",
                 bookingId, vaultId, String.join(", ", out));
         }
+    }
+
+    public List<BookingResponse> openBookingsOfVault(String vaultId) {
+        return toResponses(bookingRepository.findOpenByVault(vaultId));
+    }
+
+    /** กล่องในชุดนี้ที่ตอนนี้อยู่กับลูกค้า (DB id) — ทั้งที่ยืมตรง ๆ และที่หยิบไประหว่าง session */
+    public java.util.Set<String> copyIdsWithCustomers(String vaultId, List<VaultItem> copies) {
+        java.util.Set<String> serials = new java.util.HashSet<>();
+        java.util.Set<String> epcs = new java.util.HashSet<>();
+        for (Booking b : bookingRepository.findOpenByVault(vaultId)) {
+            if (isSessionBooking(b)) epcs.addAll(outstandingEpcsOf(b));
+            else if ("ACTIVE".equals(b.getBookingStatus()) || "OVERDUE".equals(b.getBookingStatus())) serials.add(b.getSerialNumber());
+        }
+        return copies.stream()
+            .filter(c -> (c.getSerialNumber() != null && serials.contains(c.getSerialNumber()))
+                || (c.getRfidTag() != null && epcs.contains(VaultItem.normaliseTag(c.getRfidTag()))))
+            .map(VaultItem::getId)
+            .collect(java.util.stream.Collectors.toSet());
     }
 
     /** epc ของกล่องที่ยังไม่ถูกคืนในใบนี้ */

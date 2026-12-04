@@ -7,6 +7,7 @@ import com.vault.entity.Agent;
 import com.vault.entity.Binding;
 import com.vault.entity.Booking;
 import com.vault.entity.Vault;
+import com.vault.entity.VaultItem;
 import com.vault.exception.ApiCodeException;
 import com.vault.repository.AgentRepository;
 import com.vault.repository.BindingRepository;
@@ -41,6 +42,8 @@ import java.util.Set;
  *
  * (เดิมมีหมายเหตุค้างไว้ว่าให้ส่ง BIND_VAULT ซึ่งเป็นของตกค้างจากดีไซน์เดิมที่ใช้ Huawei IoT
  *  ยืนยันแล้วเมื่อ 28 ต.ค. 2569 ว่าตู้ไม่จำเป็นต้องรู้ จึงเอาออก)
+ *
+ * ตู้ที่ร้านถอดไปแล้วแต่กล่องยังอยู่เป็น CLEARING จนกว่าจะเก็บออก (ดู VaultClearingService)
  *
  * กติกา (ตกลงเมื่อ 1–2 ธ.ค. 2569) — 1 ตู้ผูกได้ 1 ร้าน และห้ามผูกตู้ที่ยังมีกล่องของร้านอื่นค้างอยู่
  * สองข้อนี้ใช้ทั้งแอปและหน้า admin · ตู้ที่ผูกหลายร้านไว้ก่อนมีกติกายังใช้งานต่อได้ แค่ผูกเพิ่มไม่ได้
@@ -148,21 +151,45 @@ public class BindingService {
      * บัตรเหมา session เป็นของประจำตู้ ไม่ใช่ของร้าน ไม่นับ
      */
     private void requireNoOtherShopCopies(String shopId, String vaultId) {
-        String lastShop = bindingRepository.findHistoryByVaultId(vaultId).stream().findFirst()
-                .map(b -> b.getAgent().getAgentId()).orElse(null);
-        List<String> foreign = vaultItemRepository.findByVaultId(vaultId).stream()
-                .filter(c -> !sessionItemIds.contains(c.getItem().getItemId()))
-                .filter(c -> {
-                    String owner = c.ownerAgentId() != null ? c.ownerAgentId() : lastShop;
-                    return owner != null && !owner.equals(shopId);
-                })
-                .map(c -> Objects.toString(c.getSerialNumber(), "(no serial)"))
+        List<String> foreign = ownedCopies(vaultId).stream()
+                .filter(c -> !c.shopId().equals(shopId))
+                .map(c -> Objects.toString(c.copy().getSerialNumber(), "(no serial)"))
                 .toList();
         if (!foreign.isEmpty()) {
             throw ApiCodeException.conflict("VAULT_HAS_OTHER_SHOP_ITEMS",
                     "Vault " + vaultId + " still holds " + foreign.size() + " copies of another shop: "
                             + String.join(", ", foreign), "vaultId");
         }
+    }
+
+    /** กล่องในตู้กับร้านที่เป็นเจ้าของ (บันทึกไว้ หรืออนุมานจากร้านที่ผูกล่าสุด) */
+    public record OwnedCopy(VaultItem copy, String shopId) {}
+
+    /**
+     * กล่องเกมในตู้ที่รู้ว่าเป็นของร้านไหน — ตัวคำนวณเดียวที่ใช้ทั้งห้ามผูก, สถานะ CLEARING และหน้าเก็บของ
+     *
+     * กล่องไม่มีเจ้าของที่ใส่เข้ามาหลังร้านล่าสุดถอดตู้ไปแล้ว ไม่นับเป็นของร้านนั้น
+     * (admin เตรียมกล่องให้ร้านถัดไป) ไม่งั้นตู้ที่เพิ่งเก็บเสร็จจะกลับไปเป็น CLEARING เอง
+     */
+    private List<OwnedCopy> ownedCopies(String vaultId) {
+        Binding last = bindingRepository.findHistoryByVaultId(vaultId).stream().findFirst().orElse(null);
+        return vaultItemRepository.findByVaultId(vaultId).stream()
+                .filter(c -> !sessionItemIds.contains(c.getItem().getItemId()))
+                .map(c -> {
+                    if (c.ownerAgentId() != null) return new OwnedCopy(c, c.ownerAgentId());
+                    if (last == null) return null;
+                    boolean addedAfter = last.getDeletedAt() != null && c.getCreatedAt() != null
+                            && c.getCreatedAt().isAfter(last.getDeletedAt());
+                    return addedAfter ? null : new OwnedCopy(c, last.getAgent().getAgentId());
+                })
+                .filter(Objects::nonNull)
+                .toList();
+    }
+
+    /** กล่องของร้านเดิมที่ค้างในตู้ซึ่งไม่มีร้านผูกแล้ว · ตู้ที่ยังผูกอยู่คืนลิสต์ว่าง */
+    @Transactional(readOnly = true)
+    public List<OwnedCopy> leftovers(String vaultId) {
+        return activeBindings(vaultId).isEmpty() ? ownedCopies(vaultId) : List.of();
     }
 
     private void close(Binding binding) {
@@ -180,7 +207,7 @@ public class BindingService {
         Vault vault = requireVault(vaultId);
         List<Binding> active = activeBindings(vaultId);
         if (active.stream().noneMatch(b -> shopId.equals(b.getAgent().getAgentId()))) {
-            if (active.isEmpty() && !"ENABLE".equals(vault.getVaultStatus())) {
+            if (active.isEmpty() && !vault.isEnabled()) {
                 throw ApiCodeException.conflict("VAULT_DISABLED", "Vault " + vaultId + " is disabled", "vaultId");
             }
             bind(shop, vault, active);
@@ -193,7 +220,7 @@ public class BindingService {
      * ถอดตู้จากแอป — ได้เมื่อของคืนครบ · ใบที่ยังไม่มีคนมารับถูกยกเลิกพร้อมถอนสิทธิ์ที่ตู้
      *
      * เช็คของค้างให้ครบก่อนแล้วค่อยยกเลิก — คำสั่งที่ส่งไปตู้แล้วเรียกคืนไม่ได้
-     * ไม่ได้ผูกอยู่แล้วตอบสำเร็จ ส่งซ้ำได้ · หน้า admin ถอดผ่าน unbindAgentFromVault ซึ่งไม่เช็คของค้างเหมือนเดิม
+     * ไม่ได้ผูกอยู่แล้วตอบสำเร็จ ส่งซ้ำได้
      */
     @Transactional
     public UnbindVaultResponse unbindFromApi(String shopId, String vaultId) {
@@ -203,34 +230,43 @@ public class BindingService {
                 .filter(b -> shopId.equals(b.getAgent().getAgentId())).toList();
         if (mine.isEmpty()) return new UnbindVaultResponse(shopId, vaultId, List.of());
 
+        return new UnbindVaultResponse(shopId, vaultId, unbind(mine, shopId, vaultId, false));
+    }
+
+    /** ถอดจริง ใช้ร่วมกันทั้งแอป admin และตอนลบตู้ · คืนเลขใบที่ถูกยกเลิก */
+    @Transactional
+    public List<String> unbind(List<Binding> mine, String shopId, String vaultId, boolean force) {
         List<Booking> open = bookingRepository.findOpenByShopAndVault(shopId, vaultId);
-        List<String> out = open.stream()
-                .filter(b -> !Set.of("PENDING", "CONFIRMED").contains(b.getBookingStatus()))
-                .map(b -> b.getBookingId() + " (" + b.getBookingStatus() + " serial=" + b.getSerialNumber() + ")")
-                .toList();
-        if (!out.isEmpty()) {
-            throw ApiCodeException.conflict("VAULT_HAS_ITEMS_OUT",
-                    "Cannot unbind vault " + vaultId + " while customers hold items: " + String.join(", ", out),
-                    "vaultId");
+        Set<String> waitingStatuses = Set.of("PENDING", "CONFIRMED");
+        List<Booking> waiting = open.stream().filter(b -> waitingStatuses.contains(b.getBookingStatus())).toList();
+        if (!force) {
+            List<String> out = open.stream()
+                    .filter(b -> !waitingStatuses.contains(b.getBookingStatus()))
+                    .map(b -> b.getBookingId() + " (" + b.getBookingStatus() + " serial=" + b.getSerialNumber() + ")")
+                    .toList();
+            if (!out.isEmpty()) {
+                throw ApiCodeException.conflict("VAULT_HAS_ITEMS_OUT",
+                        "Cannot unbind vault " + vaultId + " while customers hold items: " + String.join(", ", out),
+                        "vaultId");
+            }
+            // มีใบต้องถอนสิทธิ์ที่ตู้ ตู้ต้องรับคำสั่งได้ ไม่งั้น PIN/QR ที่ยกเลิกแล้วยังเปิดตู้ได้
+            if (!waiting.isEmpty()) vaultStatusService.requireOnline(vaultId);
         }
 
-        // มีใบต้องถอนสิทธิ์ที่ตู้ ตู้ต้องรับคำสั่งได้ ไม่งั้น PIN/QR ที่ยกเลิกแล้วยังเปิดตู้ได้
-        if (!open.isEmpty()) vaultStatusService.requireOnline(vaultId);
-
         mine.forEach(this::close);
-        List<String> cancelled = open.stream().map(Booking::getBookingId).toList();
+        List<String> cancelled = waiting.stream().map(Booking::getBookingId).toList();
         cancelled.forEach(id -> bookingService.cancelWithReason(id, "Shop unbound from vault " + vaultId));
-        log.info("[BINDING] Shop {} unbound from vault {} (API), cancelled={}", shopId, vaultId, cancelled);
-        return new UnbindVaultResponse(shopId, vaultId, cancelled);
+        log.info("[BINDING] Shop {} unbound from vault {} force={} cancelled={}", shopId, vaultId, force, cancelled);
+        return cancelled;
     }
 
     /** ตู้ทั้งหมดพร้อมสถานะการใช้งานและสุขภาพ · usage / health = null ไม่กรอง */
     @Transactional(readOnly = true)
     public List<VaultUsageResponse> listVaults(String usage, String health) {
         String wanted = usage == null || usage.isBlank() ? null : usage.trim().toUpperCase(Locale.ROOT);
-        if (wanted != null && !Set.of("AVAILABLE", "BOUND", "DISABLED").contains(wanted)) {
+        if (wanted != null && !Set.of("AVAILABLE", "BOUND", "CLEARING", "DISABLED").contains(wanted)) {
             throw ApiCodeException.badRequest("INVALID_USAGE",
-                    "Unknown usage: " + usage + " (allowed: AVAILABLE, BOUND, DISABLED)", "usage");
+                    "Unknown usage: " + usage + " (allowed: AVAILABLE, BOUND, CLEARING, DISABLED)", "usage");
         }
         String wantedHealth = health == null || health.isBlank() ? null : health.trim().toUpperCase(Locale.ROOT);
         if (wantedHealth != null && java.util.Arrays.stream(com.vault.dto.VaultHealth.values())
@@ -281,23 +317,26 @@ public class BindingService {
 
     /** ตู้ที่ทีมตู้ปิดไว้เป็น DISABLED เสมอ แม้ยังผูกร้านอยู่ — boundShopId ยังบอกว่าเป็นของใคร */
     private VaultUsageResponse toUsage(Vault v, String boundShopId) {
-        String usage = !"ENABLE".equals(v.getVaultStatus()) ? "DISABLED" : boundShopId != null ? "BOUND" : "AVAILABLE";
+        String usage = !v.isEnabled() ? "DISABLED"
+                : boundShopId != null ? "BOUND"
+                : leftovers(v.getVaultId()).isEmpty() ? "AVAILABLE" : "CLEARING";
         return new VaultUsageResponse(v.getVaultId(), v.getThingName(), v.getVaultName(), v.getVaultStatus(),
                 v.getVaultSlot(), v.getDescription(), usage, boundShopId,
                 vaultStatusService.health(v.getVaultId()), v.getCreatedAt());
     }
 
+    /**
+     * ถอดจากหน้า admin — กติกาเดียวกับแอป (ของต้องคืนครบ ตู้ต้องรับคำสั่งได้ถ้ามีใบต้องยกเลิก)
+     *
+     * force = admin ยืนยันว่าจะถอดทั้งที่ไม่ผ่าน (ตู้พัง ของหาย) ใบที่รอรับยังถูกยกเลิกเหมือนกัน
+     * ส่วนใบที่ลูกค้าถือของอยู่ปล่อยไว้ตามเดิม จะได้ยังตามของคืนได้
+     */
     @Transactional
-    public void unbindAgentFromVault(String bindingId) {
-        log.info("[BINDING] Unbinding {}", bindingId);
-
+    public void unbindAgentFromVault(String bindingId, boolean force) {
         Binding binding = bindingRepository.findById(bindingId)
                 .orElseThrow(() -> new IllegalArgumentException("Binding not found: " + bindingId));
-
-        // ไม่ต้องแจ้งตู้เช่นกัน — ร้านที่ถูกถอดจะจองไม่ผ่านตั้งแต่ชั้น API
-        binding.setStatus("INACTIVE");
-        binding.setDeletedAt(LocalDateTime.now());
-        bindingRepository.save(binding);
+        log.info("[BINDING] Unbinding {} force={}", bindingId, force);
+        unbind(List.of(binding), binding.getAgent().getAgentId(), binding.getVault().getVaultId(), force);
     }
 
     private BindingResponse toResponse(Binding b) {

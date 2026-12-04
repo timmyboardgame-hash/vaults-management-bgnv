@@ -146,6 +146,12 @@ public interface BookingRepository extends JpaRepository<Booking, String> {
            "ORDER BY b.bookingTimeStart")
     List<Booking> findOpenByShopAndVault(@Param("shopId") String shopId, @Param("vaultId") String vaultId);
 
+    /** ใบที่ยังไม่จบของตู้หนึ่ง ทุกร้าน */
+    @Query("SELECT b FROM Booking b JOIN FETCH b.item JOIN FETCH b.agent WHERE b.vault.vaultId = :vaultId " +
+           "AND b.bookingStatus NOT IN ('RETURNED','CANCELLED','FAILED','EXPIRED') AND b.deletedAt IS NULL " +
+           "ORDER BY b.bookingTimeStart")
+    List<Booking> findOpenByVault(@Param("vaultId") String vaultId);
+
     /** ใบที่ยังไม่จบของร้าน ทุกตู้ — ใช้ตอนปิดร้าน (รวมตู้ที่ถอดไปแล้วแต่ใบยังค้าง) */
     @Query("SELECT b FROM Booking b JOIN FETCH b.item LEFT JOIN FETCH b.vault WHERE b.agent.agentId = :shopId " +
            "AND b.bookingStatus NOT IN ('RETURNED','CANCELLED','FAILED','EXPIRED') AND b.deletedAt IS NULL " +

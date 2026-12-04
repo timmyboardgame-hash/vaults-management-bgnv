@@ -24,6 +24,65 @@
             </button>
         </div>
 
+        <!-- เก็บของออก — ร้านถอดตู้ไปแล้วแต่กล่องยังอยู่ ร้านอื่นผูกไม่ได้จนกว่าจะเก็บหมด -->
+        <div class="detail-card mb-3" id="clearing" th:if="${!leftovers.isEmpty()}"
+             th:attr="data-vault=${vault.vaultId}"
+             x-data="{ picked: [], busy: false,
+                all() { return [...$root.querySelectorAll('input[type=checkbox]:not(:disabled)')].map(i => i.value); },
+                toggleAll() { const a = this.all(); this.picked = this.picked.length === a.length ? [] : a; },
+                openDoor() {
+                    if (!confirm('เปิดประตูตู้ ' + $root.dataset.vault + ' ตอนนี้?\nต้องมีคนอยู่หน้าตู้ ประตูเปิดแล้วหยิบได้ทุกกล่อง')) return;
+                    this.busy = true;
+                    fetch('/vaults/' + $root.dataset.vault + '/clearing/open-door', { method: 'POST' })
+                        .then(r => r.text()).then(t => { this.busy = false; alert(t); });
+                },
+                collect() {
+                    if (!confirm('ยืนยันว่าเก็บออกจากตู้แล้ว ' + this.picked.length + ' กล่อง?')) return;
+                    this.busy = true;
+                    fetch('/vaults/' + $root.dataset.vault + '/clearing/collect', { method: 'POST', body: new URLSearchParams(this.picked.map(id => ['copyIds', id])) })
+                        .then(r => r.ok ? window.location.reload() : r.text().then(t => { this.busy = false; alert(t); }));
+                } }">
+            <div class="d-flex justify-content-between align-items-start gap-2 flex-wrap mb-2">
+                <div>
+                    <div class="detail-card-title mb-1">เก็บของออก <span class="badge badge-warning ms-1" th:text="${leftovers.size()} + ' กล่อง'">0</span></div>
+                    <p class="text-muted small mb-0">ไม่มีร้านผูกตู้นี้แล้ว แต่กล่องของร้านเดิมยังอยู่ ร้านอื่นผูกไม่ได้จนกว่าจะเก็บหมด</p>
+                </div>
+                <button type="button" class="btn btn-ghost btn-sm" @click="openDoor()"
+                        th:attr="data-online=${deviceStatus.online}" :disabled="busy || $el.dataset.online !== 'true'">
+                    <i class="bi bi-door-open me-1"></i>เปิดประตู
+                </button>
+            </div>
+            <p class="text-warning small" th:unless="${deviceStatus.online}">ตู้ติดต่อไม่ได้ สั่งเปิดประตูไม่ได้ — ถ้าเก็บของด้วยวิธีอื่นแล้ว ยังติ๊กยืนยันได้</p>
+            <div class="table-responsive">
+                <table class="table table-sm mb-2">
+                    <thead><tr>
+                        <th style="width:32px"><input type="checkbox" class="form-check-input" disabled style="visibility:hidden"></th>
+                        <th>Serial</th><th>เกม</th><th>ของร้าน</th><th>หลังเก็บ</th>
+                    </tr></thead>
+                    <tbody>
+                        <tr th:each="c : ${leftovers}">
+                            <td><input type="checkbox" class="form-check-input" x-model="picked" th:value="${c.id}"
+                                       th:disabled="${c.withCustomer}" th:attr="aria-label=${c.serialNumber}"></td>
+                            <td><code class="small" th:text="${c.serialNumber != null ? c.serialNumber : 'not set'}">—</code></td>
+                            <td th:text="${c.itemName}">—</td>
+                            <td><small class="text-muted" th:text="${c.shopId}">—</small></td>
+                            <td>
+                                <span class="badge badge-danger" th:if="${c.withCustomer}">อยู่กับลูกค้า รอคืน</span>
+                                <small class="text-muted" th:if="${!c.withCustomer and c.shopClosed}">ลบออกจากระบบ (ร้านปิดแล้ว)</small>
+                                <small class="text-muted" th:if="${!c.withCustomer and !c.shopClosed}">รอเข้าตู้ใหม่</small>
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+            <div class="d-flex gap-2 flex-wrap">
+                <button type="button" class="btn btn-ghost btn-sm" @click="toggleAll()">เลือกทั้งหมด</button>
+                <button type="button" class="btn btn-primary btn-sm" :disabled="busy || !picked.length" @click="collect()">
+                    เก็บแล้ว <span x-show="picked.length" x-text="'(' + picked.length + ')'"></span>
+                </button>
+            </div>
+        </div>
+
         <div class="row g-3">
 
             <!-- สถานะอุปกรณ์ — ของสดที่เปลี่ยนทุก 15 นาที แยกจาก Basic Info ที่เป็นค่าตั้งค่า -->
@@ -130,6 +189,12 @@
                         </span>
                     </div>
                     <div class="detail-row">
+                        <span class="detail-label">การใช้งาน</span>
+                        <span class="detail-value">
+                            <span class="badge" th:classappend="'badge-' + ${usage.usage}" th:text="${usage.usage}">—</span>
+                        </span>
+                    </div>
+                    <div class="detail-row">
                         <span class="detail-label">Total Slots</span>
                         <span class="detail-value" th:text="${vault.vaultSlot}">—</span>
                     </div>
@@ -210,6 +275,26 @@
                 </div>
             </div>
 
+            <!-- ใบที่ยังไม่จบ — ปิดตู้แล้วใบเดิมยังเปิดตู้ได้ ต้องเห็นว่ามีใบไหนบ้างจะได้เลือกยกเลิก -->
+            <div class="col-12" th:if="${!openBookings.isEmpty()}">
+                <div class="detail-card">
+                    <div class="detail-card-title">Booking ที่ยังไม่จบ</div>
+                    <p class="text-warning small" th:if="${usage.usage == 'DISABLED'}">ตู้ปิดอยู่ จองใหม่ไม่ได้ แต่รายการด้านล่างจองไว้ก่อนแล้วและยังเปิดตู้ได้ ถ้าไม่ให้ใช้ต้องเข้าไปยกเลิกทีละรายการ</p>
+                    <div class="table-responsive"><table class="table table-sm mb-0">
+                        <thead><tr><th>Booking</th><th>ร้าน</th><th>รายการ</th><th>เวลา</th><th>Status</th></tr></thead>
+                        <tbody>
+                            <tr th:each="b : ${openBookings}">
+                                <td><a th:href="@{/bookings/{id}(id=${b.bookingId})}" th:text="${b.bookingId}">—</a></td>
+                                <td th:text="${b.agentName}">—</td>
+                                <td><div th:text="${b.itemNameEn}">—</div><small class="text-muted" th:text="${b.serialNumber}">—</small></td>
+                                <td th:text="${#temporals.format(b.bookingTimeStart, 'dd/MM/yyyy HH:mm')} + '–' + ${#temporals.format(b.bookingTimeEnd, 'HH:mm')}">—</td>
+                                <td><span class="badge" th:classappend="'badge-' + ${b.bookingStatus}" th:text="${b.bookingStatus}">—</span></td>
+                            </tr>
+                        </tbody>
+                    </table></div>
+                </div>
+            </div>
+
             <!-- Bound Agents -->
             <div class="col-12">
                 <div class="detail-card">
@@ -277,6 +362,7 @@
                                 <option value="ENABLE"  th:selected="${vault.vaultStatus == 'ENABLE'}">ENABLE</option>
                                 <option value="DISABLE" th:selected="${vault.vaultStatus == 'DISABLE'}">DISABLE</option>
                             </select>
+                            <div class="form-text">DISABLE = ผูกร้านและจองใหม่ไม่ได้ · รายการที่จองไว้แล้วยังใช้ได้ และลูกค้ายังคืนของได้</div>
                         </div>
                         <div class="mb-3">
                             <label class="form-label">Description</label>

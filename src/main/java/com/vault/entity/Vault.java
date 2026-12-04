@@ -61,6 +61,10 @@ public class Vault {
     public void setVaultName(String vaultName) { this.vaultName = vaultName; }
 
     public String getVaultStatus() { return vaultStatus; }
+
+    /** ทีมตู้เปิดใช้อยู่ไหม — ปิดไว้ = ผูกและจองไม่ได้ */
+    public boolean isEnabled() { return !"DISABLE".equals(vaultStatus); }
+
     public void setVaultStatus(String vaultStatus) { this.vaultStatus = vaultStatus; }
 
     public Integer getVaultSlot() { return vaultSlot; }

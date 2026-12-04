@@ -8,7 +8,17 @@
 <div class="app-shell">
     <div th:replace="~{fragments/layout :: sidebar('bindings')}"></div>
 
-    <main class="main-content" x-data="{ showCreate: false, showDelete: false, deleteId: '' }">
+    <main class="main-content" x-data="{ showCreate: false, showDelete: false, deleteId: '',
+        remove(force) {
+            this.showDelete = false;
+            fetch('/bindings/' + this.deleteId + (force ? '?force=true' : ''), {method:'DELETE'}).then(r => {
+                if (r.ok) return window.location = '/bindings';
+                r.text().then(t => {
+                    if (!force && confirm(t + '\n\nบังคับถอดเลยไหม? booking ที่ยังไม่มีคนมารับจะถูกยกเลิก ถ้าตู้ offline คำสั่งอาจไปไม่ถึงและ QR ยังเปิดตู้ได้')) this.remove(true);
+                    else if (force) alert(t);
+                });
+            });
+        } }">
 
         <!-- Page Header -->
         <div class="page-header">
@@ -105,12 +115,12 @@
                     <h5 class="modal-title">Remove Binding</h5>
                 </div>
                 <div class="modal-body">
-                    <p class="text-muted mb-0">Are you sure you want to remove this binding?</p>
+                    <p class="text-muted mb-0">ถอดร้านออกจากตู้นี้? booking ที่ยังไม่มีคนมารับจะถูกยกเลิก</p>
                 </div>
                 <div class="modal-footer">
                     <button class="btn btn-ghost" @click="showDelete = false">Cancel</button>
                     <button class="btn btn-danger"
-                            @click="htmx.ajax('DELETE', '/bindings/'+deleteId, {}); showDelete = false">
+                            @click="remove(false)">
                         Remove
                     </button>
                 </div>

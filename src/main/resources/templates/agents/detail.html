@@ -37,14 +37,6 @@
                         <span class="detail-value" th:text="${agent.agentName != null ? agent.agentName : '—'}">—</span>
                     </div>
                     <div class="detail-row">
-                        <span class="detail-label">Status</span>
-                        <span class="detail-value">
-                            <span class="badge rounded-pill"
-                                  th:text="${agent.agentStatus}"
-                                  th:classappend="'badge-' + ${agent.agentStatus}">—</span>
-                        </span>
-                    </div>
-                    <div class="detail-row">
                         <span class="detail-label">Phone</span>
                         <span class="detail-value" th:text="${agent.phone != null ? agent.phone : '—'}">—</span>
                     </div>
@@ -202,13 +194,6 @@
                                 <label class="form-label">Name</label>
                                 <input type="text" name="agentName" class="form-control"
                                        th:value="${agent.agentName}" required>
-                            </div>
-                            <div class="col-12 col-sm-6">
-                                <label class="form-label">Status</label>
-                                <select name="agentStatus" class="form-select">
-                                    <option value="ENABLE"  th:selected="${agent.agentStatus == 'ENABLE'}">ENABLE</option>
-                                    <option value="DISABLE" th:selected="${agent.agentStatus == 'DISABLE'}">DISABLE</option>
-                                </select>
                             </div>
                             <div class="col-12 col-sm-6">
                                 <label class="form-label">Phone</label>

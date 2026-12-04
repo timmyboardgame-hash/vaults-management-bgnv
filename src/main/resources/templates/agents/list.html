@@ -12,7 +12,7 @@
         saveEdit() {
             this.showEdit = false;
             const p = new URLSearchParams({
-                newAgentId: this.ed.agentId || '', agentName: this.ed.name || '', agentStatus: this.ed.status || '',
+                newAgentId: this.ed.agentId || '', agentName: this.ed.name || '', 
                 phone: this.ed.phone || '', address: this.ed.address || '', mapUrl: this.ed.mapUrl || '',
                 promotion: this.ed.promotion || '', remark1: this.ed.remark1 || ''
             });
@@ -67,7 +67,6 @@
                     <tr>
                         <th>Agent ID</th>
                         <th>Name</th>
-                        <th>Status</th>
                         <th>Phone</th>
                         <th>Created</th>
                         <th></th>
@@ -75,7 +74,7 @@
                 </thead>
                 <tbody id="agents-tbody" th:fragment="agents-tbody">
                     <tr th:if="${agents.isEmpty()}" class="empty-row">
-                        <td colspan="6" class="text-center">No agents found</td>
+                        <td colspan="5" class="text-center">No agents found</td>
                     </tr>
                     <tr th:each="agent : ${agents}"
                         class="row-link"
@@ -83,16 +82,11 @@
                         onclick="window.location.href=this.dataset.href">
                         <td th:text="${agent.agentId}">—</td>
                         <td th:text="${agent.agentName != null ? agent.agentName : '—'}">—</td>
-                        <td>
-                            <span class="badge rounded-pill"
-                                  th:text="${agent.agentStatus}"
-                                  th:classappend="'badge-' + ${agent.agentStatus}">—</span>
-                        </td>
                         <td th:text="${agent.phone != null ? agent.phone : '—'}">—</td>
                         <td th:text="${agent.createdAt != null ? #temporals.format(agent.createdAt, 'dd/MM/yyyy') : '—'}">—</td>
                         <td @click.stop style="width:110px; white-space:nowrap">
                             <button class="btn btn-sm btn-ghost"
-                                    th:attr="data-orig-id=${agent.agentId},data-agent-id=${agent.agentId},data-name=${agent.agentName != null ? agent.agentName : ''},data-status=${agent.agentStatus},data-phone=${agent.phone != null ? agent.phone : ''},data-address=${agent.address != null ? agent.address : ''},data-map-url=${agent.mapUrl != null ? agent.mapUrl : ''},data-promotion=${agent.promotion != null ? agent.promotion : ''},data-remark1=${agent.remark1 != null ? agent.remark1 : ''}"
+                                    th:attr="data-orig-id=${agent.agentId},data-agent-id=${agent.agentId},data-name=${agent.agentName != null ? agent.agentName : ''},data-phone=${agent.phone != null ? agent.phone : ''},data-address=${agent.address != null ? agent.address : ''},data-map-url=${agent.mapUrl != null ? agent.mapUrl : ''},data-promotion=${agent.promotion != null ? agent.promotion : ''},data-remark1=${agent.remark1 != null ? agent.remark1 : ''}"
                                     @click="ed = {...$el.dataset}; showEdit = true"
                                     title="Edit">
                                 <i class="bi bi-pencil"></i>
@@ -125,13 +119,6 @@
                         <div class="col-12 col-sm-6">
                             <label class="form-label">Name</label>
                             <input type="text" class="form-control" x-model="ed.name" required>
-                        </div>
-                        <div class="col-12 col-sm-6">
-                            <label class="form-label">Status</label>
-                            <select class="form-select" x-model="ed.status">
-                                <option value="ENABLE">ENABLE</option>
-                                <option value="DISABLE">DISABLE</option>
-                            </select>
                         </div>
                         <div class="col-12 col-sm-6">
                             <label class="form-label">Phone</label>
@@ -179,13 +166,6 @@
                         <div class="mb-3">
                             <label class="form-label">Agent Name <span class="text-danger">*</span></label>
                             <input type="text" class="form-control" name="agentName" required>
-                        </div>
-                        <div class="mb-3">
-                            <label class="form-label">Status</label>
-                            <select class="form-select" name="agentStatus">
-                                <option value="ENABLE">ENABLE</option>
-                                <option value="DISABLE">DISABLE</option>
-                            </select>
                         </div>
                         <div class="mb-3">
                             <label class="form-label">Phone</label>

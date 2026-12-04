@@ -9,6 +9,7 @@ import com.vault.dto.VaultResponse;
 import com.vault.dto.VaultUsageResponse;
 import com.vault.exception.ApiCodeException;
 import com.vault.service.BindingService;
+import com.vault.service.VaultClearingService;
 import com.vault.service.VaultEventService;
 import com.vault.service.VaultService;
 import com.vault.service.VaultStatusService;
@@ -32,16 +33,19 @@ public class VaultController {
     private final VaultEventService vaultEventService;
     private final VaultStatusService vaultStatusService;
     private final BindingService bindingService;
+    private final VaultClearingService vaultClearingService;
 
     @Value("${iot.callback.secret:dev-iot-secret}")
     private String iotCallbackSecret;
 
     public VaultController(VaultService vaultService, VaultEventService vaultEventService,
-                           VaultStatusService vaultStatusService, BindingService bindingService) {
+                           VaultStatusService vaultStatusService, BindingService bindingService,
+                           VaultClearingService vaultClearingService) {
         this.vaultService = vaultService;
         this.vaultEventService = vaultEventService;
         this.vaultStatusService = vaultStatusService;
         this.bindingService = bindingService;
+        this.vaultClearingService = vaultClearingService;
     }
 
     // GET /api/v1/vaults?usage=AVAILABLE&health=ONLINE — ตู้ที่ยังไม่ผูกร้านไหน ให้แอปเลือกไปผูก
@@ -63,9 +67,13 @@ public class VaultController {
         return ResponseEntity.ok(vaultService.createVault(req));
     }
 
+    // 409 VAULT_IN_USE ถ้ายังมีร้านผูก มีใบค้าง หรือมีกล่องในตู้ · บังคับลบทำได้จากหน้า admin เท่านั้น
     @DeleteMapping("/{vaultId}")
     public ResponseEntity<VaultResponse> delete(@PathVariable String vaultId) {
-        return ResponseEntity.ok(vaultService.deleteVault(vaultId));
+        VaultResponse before = vaultService.getVault(vaultId)
+            .orElseThrow(() -> ApiCodeException.notFound("VAULT_NOT_FOUND", "Vault not found: " + vaultId, "vaultId"));
+        vaultClearingService.deleteVault(vaultId, false);
+        return ResponseEntity.ok(before);
     }
 
     // POST /api/v1/vaults/{vaultId}/force-unlock  — Admin override เปิดตู้ฉุกเฉิน
