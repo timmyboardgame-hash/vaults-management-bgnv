@@ -583,10 +583,34 @@ class ShopVaultApiTest {
         assertThat(copyApi.listByShop("shop-a", null, null, null)).hasSize(12).allMatch(c -> "vault-1".equals(c.vaultId()));
 
         slots.changeSlots("vault-1", 8);   // แก้ชื่อตู้โดยไม่แตะช่อง ต้องบันทึกได้
-        assertThat(codeOf(() -> slots.changeSlots("vault-1", 10))).isEqualTo("INVALID_SLOTS");
+        slots.changeSlots("vault-1", 10);  // เพิ่มได้แม้ยังไม่พอกับ 12 กล่อง
+        assertThat(service.getVault("vault-1").orElseThrow().freeSlots()).isZero();
+        assertThat(codeOf(() -> slots.changeSlots("vault-1", 9))).isEqualTo("VAULT_FULL");
         slots.changeSlots("vault-1", 16);
         assertThat(service.getVault("vault-1").orElseThrow().freeSlots()).isEqualTo(4);
         assertThat(codeOf(() -> slots.changeSlots("vault-1", 8))).isEqualTo("VAULT_FULL");
+    }
+
+    /** ตู้จริงแต่ละรุ่นใส่ได้ไม่เท่ากัน ไม่ใช่แค่ 8/16/24/32 */
+    @Test
+    void slotsCanBeAnyNumberInRange() {
+        service.bindFromApi("shop-a", "vault-1");
+        fill(8);
+        slots.changeSlots("vault-1", 9);
+        assertThat(copyApi.register("shop-a", register("SN-9", "vault-1", "CATAN")).created()).isTrue();
+        assertThat(codeOf(() -> copyApi.register("shop-a", register("SN-10", "vault-1", "CATAN")))).isEqualTo("VAULT_FULL");
+
+        for (int bad : new int[]{0, -1, VaultSlotService.MAX_SLOTS + 1}) {
+            assertThat(codeOf(() -> slots.changeSlots("vault-1", bad))).isEqualTo("INVALID_SLOTS");
+        }
+        slots.changeSlots("vault-1", VaultSlotService.MAX_SLOTS);
+    }
+
+    @Test
+    void aVaultCanBeCreatedWithAnyNumberInRange() {
+        VaultService admin = new VaultService(vaults, null);
+        assertThat(admin.createVault(new com.vault.dto.CreateVaultRequest("vault-13", "13 ช่อง", 13, null)).vaultSlot()).isEqualTo(13);
+        assertThat(codeOf(() -> admin.createVault(new com.vault.dto.CreateVaultRequest("vault-0", "0", 0, null)))).isEqualTo("INVALID_SLOTS");
     }
 
     // ───────────────────────────── กล่องที่ admin ใส่ไว้ (ไม่มีเจ้าของบันทึก) ─────────────────────────────

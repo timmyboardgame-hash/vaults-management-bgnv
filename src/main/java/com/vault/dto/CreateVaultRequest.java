@@ -6,6 +6,6 @@ import jakarta.validation.constraints.NotNull;
 public record CreateVaultRequest(
     @NotBlank String vaultId,
     @NotBlank String vaultName,
-    @NotNull Integer vaultSlot,    // 8 | 16 | 24 | 32
+    @NotNull Integer vaultSlot,    // 1 ถึง VaultSlotService.MAX_SLOTS
     String description
 ) {}
