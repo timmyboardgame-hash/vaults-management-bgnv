@@ -13,14 +13,12 @@ import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import java.util.UUID;
 
 @Service
 public class VaultService {
 
     private static final Logger log = LoggerFactory.getLogger(VaultService.class);
-    static final Set<Integer> VALID_SLOTS = Set.of(8, 16, 24, 32);
 
     private final VaultRepository vaultRepository;
     private final AwsIotService   awsIotService;
@@ -111,9 +109,7 @@ public class VaultService {
 
     public VaultResponse createVault(CreateVaultRequest req) {
         log.info("[VAULT] Creating vault {}", req.vaultId());
-        if (!VALID_SLOTS.contains(req.vaultSlot())) {
-            throw new IllegalArgumentException("vault_slot must be 8, 16, 24, or 32");
-        }
+        VaultSlotService.requireValid(req.vaultSlot());
         if (vaultRepository.existsByVaultIdAndDeletedAtIsNull(req.vaultId())) {
             throw new IllegalArgumentException("Vault ID already exists: " + req.vaultId());
         }

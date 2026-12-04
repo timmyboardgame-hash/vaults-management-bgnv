@@ -163,6 +163,7 @@
                     <button type="button" class="btn-close" @click="showCreate = false"></button>
                 </div>
                 <form hx-post="/vaults"
+                      hx-on::response-error="alert(event.detail.xhr.responseText)"
                       hx-on::after-request="if(event.detail.successful){ showCreate = false; window.location.reload(); }">
                     <div class="modal-body">
                         <div class="mb-3">
@@ -175,12 +176,9 @@
                         </div>
                         <div class="mb-3">
                             <label class="form-label">Slots <span class="text-danger">*</span></label>
-                            <select class="form-select" name="vaultSlot" required>
-                                <option value="8">8</option>
-                                <option value="16">16</option>
-                                <option value="24">24</option>
-                                <option value="32">32</option>
-                            </select>
+                            <input type="number" class="form-control" name="vaultSlot" min="1" step="1" inputmode="numeric" required
+                                   value="8" th:max="${T(com.vault.service.VaultSlotService).MAX_SLOTS}">
+                            <div class="form-text">กล่องเกมสูงสุดที่ตู้จริงใส่ได้ ไม่นับบัตรเหมา</div>
                         </div>
                         <div class="mb-3">
                             <label class="form-label">Description</label>

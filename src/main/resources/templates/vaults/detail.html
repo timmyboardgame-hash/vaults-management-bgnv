@@ -363,9 +363,8 @@
                         </div>
                         <div class="mb-3">
                             <label class="form-label">จำนวนช่อง</label>
-                            <select name="vaultSlot" class="form-select">
-                                <option th:each="n : ${ {8, 16, 24, 32} }" th:value="${n}" th:text="${n}" th:selected="${vault.vaultSlot == n}">8</option>
-                            </select>
+                            <input type="number" class="form-control" name="vaultSlot" min="1" step="1" inputmode="numeric" required
+                                   th:value="${vault.vaultSlot}" th:max="${T(com.vault.service.VaultSlotService).MAX_SLOTS}">
                             <div class="form-text">กล่องเกมสูงสุดที่ใส่ได้ ไม่นับบัตรเหมา · ลดต่ำกว่ากล่องที่มีอยู่ไม่ได้</div>
                         </div>
                         <div class="mb-3">

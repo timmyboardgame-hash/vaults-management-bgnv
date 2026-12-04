@@ -27,6 +27,9 @@ public class VaultSlotService {
 
     private static final Logger log = LoggerFactory.getLogger(VaultSlotService.class);
 
+    /** กันพิมพ์ผิด เช่น 120 แทน 12 — ไม่ใช่ข้อจำกัดของตู้ ตู้ใหญ่กว่านี้เพิ่มเลขได้เลย */
+    public static final int MAX_SLOTS = 100;
+
     private final VaultItemRepository copies;
     private final VaultRepository vaults;
     private final List<String> sessionItemIds;
@@ -58,17 +61,23 @@ public class VaultSlotService {
                 + used(vault.getVaultId()) + " copies in " + vault.getVaultSlot() + " slots", "vaultId");
     }
 
-    /** แก้จำนวนช่อง — ต่ำกว่ากล่องที่มีอยู่ไม่ได้ */
+    /** ตู้แต่ละรุ่นใส่ได้ไม่เท่ากัน จึงรับเลขอะไรก็ได้ในช่วงนี้ ใช้ทั้งตอนสร้างตู้และแก้ตู้ */
+    static void requireValid(Integer slots) {
+        if (slots == null || slots < 1 || slots > MAX_SLOTS) {
+            throw ApiCodeException.badRequest("INVALID_SLOTS", "จำนวนช่องต้องเป็น 1 ถึง " + MAX_SLOTS, "vaultSlot");
+        }
+    }
+
+    /** แก้จำนวนช่อง — ลดต่ำกว่ากล่องที่มีอยู่ไม่ได้ แต่ตู้ที่เกินอยู่เพิ่มช่องได้แม้ยังไม่พอกับกล่อง */
     @Transactional
     public void changeSlots(String vaultId, int slots) {
         Vault vault = vaults.findByVaultIdAndDeletedAtIsNull(vaultId)
                 .orElseThrow(() -> ApiCodeException.notFound("VAULT_NOT_FOUND", "Vault not found: " + vaultId, "vaultId"));
         if (vault.getVaultSlot() != null && vault.getVaultSlot() == slots) return;   // แก้ช่องอื่นของตู้ที่เกินอยู่ต้องยังทำได้
-        if (!VaultService.VALID_SLOTS.contains(slots)) {
-            throw ApiCodeException.badRequest("INVALID_SLOTS", "vault_slot must be 8, 16, 24, or 32", "vaultSlot");
-        }
+        requireValid(slots);
         int used = used(vaultId);
-        if (slots < used) {
+        boolean reducing = vault.getVaultSlot() == null || slots < vault.getVaultSlot();
+        if (reducing && slots < used) {
             throw ApiCodeException.conflict("VAULT_FULL",
                     "Vault " + vaultId + " holds " + used + " copies, cannot reduce to " + slots + " slots", "vaultSlot");
         }
