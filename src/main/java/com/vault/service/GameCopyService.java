@@ -54,6 +54,7 @@ public class GameCopyService {
     private final ItemRepository itemRepository;
     private final BindingRepository bindingRepository;
     private final BookingRepository bookingRepository;
+    private final VaultSlotService vaultSlotService;
 
     /** แจ้งว่าของในตู้เปลี่ยน — ตัว sync รอ commit แล้วส่งรายการแท็กไปให้ตู้ */
     private final org.springframework.context.ApplicationEventPublisher events;
@@ -72,10 +73,11 @@ public class GameCopyService {
                            ItemRepository itemRepository,
                            BindingRepository bindingRepository,
                            BookingRepository bookingRepository,
+                           VaultSlotService vaultSlotService,
                            org.springframework.context.ApplicationEventPublisher events,
                            org.springframework.beans.factory.ObjectProvider<GameCopyService> selfProvider) {
         this(vaultItemRepository, vaultRepository, agentRepository, itemRepository,
-             bindingRepository, bookingRepository, events,
+             bindingRepository, bookingRepository, vaultSlotService, events,
              (Supplier<GameCopyService>) selfProvider::getObject);
     }
 
@@ -86,6 +88,7 @@ public class GameCopyService {
                     ItemRepository itemRepository,
                     BindingRepository bindingRepository,
                     BookingRepository bookingRepository,
+                    VaultSlotService vaultSlotService,
                     org.springframework.context.ApplicationEventPublisher events,
                     Supplier<GameCopyService> self) {
         this.events = events;
@@ -96,6 +99,7 @@ public class GameCopyService {
         this.itemRepository = itemRepository;
         this.bindingRepository = bindingRepository;
         this.bookingRepository = bookingRepository;
+        this.vaultSlotService = vaultSlotService;
     }
 
     /** ผลการลงทะเบียน — created บอกว่าเป็นกล่องใหม่ หรือยิงซ้ำของเดิม (คนเรียกใช้เลือก 201/200) */
@@ -130,7 +134,7 @@ public class GameCopyService {
         requireTagFree(rfidTag, null);
 
         ItemResolution resolved = resolveItem(req.item());
-        Vault vault = resolvePlacement(shop, req.vaultId());
+        Vault vault = resolvePlacement(shop, req.vaultId(), resolved.item());
 
         VaultItem copy = new VaultItem();
         copy.setSerialNumber(serial);
@@ -162,7 +166,8 @@ public class GameCopyService {
         String serial = copy.getSerialNumber();
         String requestedItemId = req.item() != null ? trimmed(req.item().itemId()) : null;
 
-        if (!Objects.equals(copy.ownerAgentId(), shop.getAgentId())) {
+        Agent owner = ownerOf(copy);
+        if (owner == null || !shop.getAgentId().equals(owner.getAgentId())) {
             throw ApiCodeException.conflict("SERIAL_ALREADY_REGISTERED",
                     "serial " + serial + " ถูกลงทะเบียนไว้แล้วกับร้านอื่น", "serialNumber");
         }
@@ -177,6 +182,11 @@ public class GameCopyService {
                     "rfidTag");
         }
 
+        // กล่องที่ admin ใส่ไว้ไม่มีเจ้าของบันทึก — ร้านที่ผูกตู้นี้มาลงทะเบียนเอง ถือเป็นการยืนยัน
+        if (copy.getOwnerAgent() == null) {
+            copy.setOwnerAgent(shop);
+            copy = vaultItemRepository.save(copy);
+        }
         log.info("[GAME_COPY] Serial {} already registered with the same data — returning existing copy", serial);
         return toResponse(copy, false);
     }
@@ -214,12 +224,22 @@ public class GameCopyService {
 
     // ───────────────────────────── อ่าน ─────────────────────────────
 
-    public List<GameCopyResponse> listByShop(String shopId, String placement, String itemId) {
+    /**
+     * กล่องของร้าน รวมกล่องที่ admin ใส่ไว้ในตู้ที่ร้านนี้ผูกอยู่ (ไม่มีเจ้าของบันทึก)
+     * เดิมเห็นเฉพาะกล่องที่ลงทะเบียนผ่าน API ร้านที่มีของเต็มตู้จึงได้ลิสต์ว่าง
+     */
+    @Transactional(readOnly = true)
+    public List<GameCopyResponse> listByShop(String shopId, String placement, String itemId, String vaultId) {
         requireShop(shopId);
+        String wantedVault = trimmed(vaultId);
         String wanted = trimmed(placement);
         String wantedItem = trimmed(itemId);
-        return vaultItemRepository.findByOwner(shopId).stream()
+        java.util.stream.Stream<VaultItem> unowned = bindingRepository.findActiveByAgentId(shopId).stream()
+                .flatMap(b -> vaultItemRepository.findByVaultId(b.getVault().getVaultId()).stream())
+                .filter(vi -> vi.getOwnerAgent() == null && ownerOf(vi) != null);
+        return java.util.stream.Stream.concat(vaultItemRepository.findByOwner(shopId).stream(), unowned)
                 .map(vi -> toResponse(vi, false))
+                .filter(c -> wantedVault == null || wantedVault.equals(c.vaultId()))
                 .filter(c -> wanted == null || wanted.equalsIgnoreCase(c.placement()))
                 .filter(c -> wantedItem == null || wantedItem.equals(c.item().itemId()))
                 .toList();
@@ -247,13 +267,16 @@ public class GameCopyService {
 
         String newVaultId = trimmed(req.vaultId());
         if (newVaultId != null && !newVaultId.equals(copy.getVault() != null ? copy.getVault().getVaultId() : null)) {
-            Agent owner = copy.getOwnerAgent();
+            Agent owner = ownerOf(copy);
             if (owner == null) {
                 throw ApiCodeException.conflict("COPY_HAS_NO_OWNER",
                         "กล่องนี้ยังไม่มีร้านเจ้าของ ย้ายตู้ผ่าน API นี้ไม่ได้ — ให้ทำจากหน้าหลังบ้าน", "vaultId");
             }
             requireNoActiveBooking(copy, "ย้ายตู้");
-            copy.setVault(requireVaultOfShop(owner, newVaultId));
+            Vault target = requireVaultOfShop(owner, newVaultId);
+            vaultSlotService.requireRoom(target, copy.getItem());
+            copy.setOwnerAgent(owner);   // ย้ายออกจากตู้เดิมแล้วอนุมานเจ้าของไม่ได้อีก
+            copy.setVault(target);
         }
 
         VaultItem saved = vaultItemRepository.save(copy);
@@ -297,6 +320,18 @@ public class GameCopyService {
         if (after != null && !after.getVaultId().equals(beforeId)) {
             inventoryChanged(after, reason);
         }
+    }
+
+    /**
+     * เจ้าของกล่อง — ที่บันทึกไว้ หรือร้านเดียวที่ผูกตู้ที่กล่องอยู่ตอนนี้
+     * บัตรเหมาที่ไม่มีเจ้าของเป็นของประจำตู้ ไม่ใช่ของร้าน · ตู้ที่ผูกหลายร้าน (ข้อมูลเก่า) บอกไม่ได้ว่าของใคร
+     */
+    private Agent ownerOf(VaultItem copy) {
+        if (copy.getOwnerAgent() != null) return copy.getOwnerAgent();
+        if (!copy.isInVault() || !vaultSlotService.takesASlot(copy.getItem())) return null;
+        List<Agent> bound = bindingRepository.findActiveByVaultId(copy.getVault().getVaultId()).stream()
+                .map(Binding::getAgent).filter(a -> a.getDeletedAt() == null).toList();
+        return bound.size() == 1 ? bound.get(0) : null;
     }
 
     private Agent requireShop(String shopId) {
@@ -373,17 +408,22 @@ public class GameCopyService {
 
     /**
      * หาตู้ให้กล่อง — แอปส่งมา ใช้ตัวนั้น · ไม่ส่งมาและร้านผูกตู้เดียว ใช้ตู้นั้นให้เลย
-     * ผูกหลายตู้หรือยังไม่ผูกเลย เก็บไว้แบบยังไม่มีที่อยู่ ให้คนมาระบุทีหลัง
+     * ผูกหลายตู้ ยังไม่ผูกเลย หรือตู้นั้นเต็ม เก็บไว้แบบยังไม่มีที่อยู่ ให้คนมาระบุทีหลัง
      */
-    private Vault resolvePlacement(Agent shop, String requestedVaultId) {
+    private Vault resolvePlacement(Agent shop, String requestedVaultId, Item item) {
         String vaultId = trimmed(requestedVaultId);
         if (vaultId != null) {
-            return requireVaultOfShop(shop, vaultId);
+            Vault vault = requireVaultOfShop(shop, vaultId);
+            vaultSlotService.requireRoom(vault, item);
+            return vault;
         }
 
         List<Binding> bindings = bindingRepository.findActiveByAgentId(shop.getAgentId());
         if (bindings.size() == 1) {
-            return bindings.get(0).getVault();
+            Vault only = bindings.get(0).getVault();
+            // แอปไม่ได้ขอให้ใส่ตู้นี้ เราเลือกให้เอง — ตู้เต็มก็ลงทะเบียนไว้ก่อนได้ (placement=UNASSIGNED)
+            if (!vaultSlotService.takesASlot(item) || vaultSlotService.free(only) > 0) return only;
+            log.info("[GAME_COPY] vault={} is full — registering without a vault", only.getVaultId());
         }
         return null;
     }
@@ -403,10 +443,11 @@ public class GameCopyService {
         Vault vault = vi.getVault();
         boolean inVault = vault != null;
         Item item = vi.getItem();
+        Agent owner = ownerOf(vi);
         return new GameCopyResponse(
                 vi.getSerialNumber(),
                 vi.getRfidTag(),
-                vi.ownerAgentId(),
+                owner != null ? owner.getAgentId() : null,
                 inVault ? com.vault.dto.VaultItemResponse.IN_VAULT : com.vault.dto.VaultItemResponse.UNASSIGNED,
                 inVault ? vault.getVaultId() : null,
                 inVault ? vault.getVaultName() : null,

@@ -78,7 +78,8 @@ class SessionAvailabilityTest {
         AwsIotService iot = new AwsIotService(Optional.empty(), Optional.empty(), new ObjectMapper());
         booking = new BookingService(bookings, events, agents, copies, bindings, iot,
                 new BookingIdGenerator(bookings), health, List.of(SESSION));
-        BindingService binding = new BindingService(bindings, agents, vaults, copies, bookings, booking, health, List.of(SESSION));
+        BindingService binding = new BindingService(bindings, agents, vaults, copies, bookings, booking, health,
+                new VaultSlotService(copies, vaults, List.of(SESSION)), List.of(SESSION));
         service = new SessionAvailabilityService(copies, bookings, binding, List.of(SESSION));
 
         shop = new Agent();

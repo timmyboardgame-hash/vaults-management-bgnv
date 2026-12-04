@@ -55,7 +55,8 @@ class GameCopyServiceTest {
 
     // batch เรียกตัวเองผ่าน supplier นี้ — ในเทสชี้กลับมาที่ instance เดิมได้เลย
     private final GameCopyService service =
-            new GameCopyService(copies, vaults, agents, items, bindings, bookings, events, () -> this.service);
+            new GameCopyService(copies, vaults, agents, items, bindings, bookings,
+                    new VaultSlotService(copies, vaults, java.util.List.of("SESSION-PASS")), events, () -> this.service);
 
     private static Agent shop(String agentId) {
         Agent a = new Agent();

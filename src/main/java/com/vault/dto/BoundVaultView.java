@@ -11,15 +11,12 @@ public record BoundVaultView(
         String vaultName,
         String vaultStatus,
         int vaultSlot,
+        int usedSlots,
         List<VaultItemResponse> items
 ) {
-    public int usedSlots() {
-        return items.size();
-    }
-
     public int usagePercent() {
         if (vaultSlot == 0) return 0;
-        return (int) Math.round((double) usedSlots() / vaultSlot * 100);
+        return (int) Math.min(100, Math.round((double) usedSlots / vaultSlot * 100));
     }
 
     public String progressColor() {

@@ -94,7 +94,9 @@
                         <td th:text="${vault.vaultId}">—</td>
                         <td th:text="${vault.vaultName != null ? vault.vaultName : '—'}">—</td>
                         <td>
-                            <span class="badge badge-secondary rounded-pill" th:text="${vault.vaultSlot}">—</span>
+                            <span class="badge rounded-pill" th:with="u=${usageById[vault.vaultId]}"
+                                  th:classappend="${u.freeSlots == 0} ? 'badge-warning' : 'badge-secondary'"
+                                  th:text="${u.usedSlots} + ' / ' + ${vault.vaultSlot}">—</span>
                         </td>
                         <td>
                             <span class="badge rounded-pill"

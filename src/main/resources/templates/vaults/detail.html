@@ -195,12 +195,16 @@
                         </span>
                     </div>
                     <div class="detail-row">
-                        <span class="detail-label">Total Slots</span>
+                        <span class="detail-label">ช่องทั้งหมด</span>
                         <span class="detail-value" th:text="${vault.vaultSlot}">—</span>
                     </div>
                     <div class="detail-row">
-                        <span class="detail-label">Used Slots</span>
-                        <span class="detail-value" th:text="${vaultItems.size()}">0</span>
+                        <span class="detail-label">ใช้ไป / เหลือ</span>
+                        <span class="detail-value">
+                            <span th:text="${usage.usedSlots} + ' / ' + ${usage.freeSlots}">0</span>
+                            <span class="badge badge-warning ms-1" th:if="${usage.usedSlots > usage.vaultSlot}">เกินจำนวนช่อง</span>
+                            <span class="badge badge-warning ms-1" th:if="${usage.usedSlots == usage.vaultSlot}">เต็ม</span>
+                        </span>
                     </div>
                     <div class="detail-row">
                         <span class="detail-label">Description</span>
@@ -343,6 +347,7 @@
                     <button class="btn-close" @click="showEdit = false"></button>
                 </div>
                 <form th:attr="hx-patch=@{/vaults/{id}(id=${vault.vaultId})}"
+                      hx-on::response-error="alert(event.detail.xhr.responseText)"
                       hx-on::after-request="if(event.detail.successful) showEdit = false">
                     <div class="modal-body">
                         <div class="mb-3">
@@ -355,6 +360,13 @@
                             <input type="text" name="thingName" class="form-control"
                                    th:value="${vault.thingName}" th:placeholder="${vault.vaultId}">
                             <div class="form-text">ชื่อ thing ใน AWS IoT ของตู้เครื่องนี้ — เว้นว่างไว้จะใช้รหัสตู้แทน · คำสั่งทุกอย่างส่งไปตามชื่อนี้ ถ้าตั้งผิดตู้จะไม่ได้รับคำสั่ง</div>
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label">จำนวนช่อง</label>
+                            <select name="vaultSlot" class="form-select">
+                                <option th:each="n : ${ {8, 16, 24, 32} }" th:value="${n}" th:text="${n}" th:selected="${vault.vaultSlot == n}">8</option>
+                            </select>
+                            <div class="form-text">กล่องเกมสูงสุดที่ใส่ได้ ไม่นับบัตรเหมา · ลดต่ำกว่ากล่องที่มีอยู่ไม่ได้</div>
                         </div>
                         <div class="mb-3">
                             <label class="form-label">Status</label>
@@ -388,6 +400,7 @@
                 <form th:action="@{/vaults/{id}/items(id=${vault.vaultId})}"
                       hx-post
                       th:attr="hx-post=@{/vaults/{id}/items(id=${vault.vaultId})}"
+                      hx-on::response-error="alert(event.detail.xhr.responseText)"
                       hx-on::after-request="if(event.detail.successful) showBindItem = false">
                     <div class="modal-body">
                         <div class="mb-3">

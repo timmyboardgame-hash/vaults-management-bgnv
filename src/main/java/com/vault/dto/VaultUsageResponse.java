@@ -7,6 +7,9 @@ import java.time.LocalDateTime;
  *
  * usage คนละแกนกับสุขภาพตู้ (online/offline): ตู้ที่ว่างอาจดับอยู่ก็ได้
  *
+ * @param vaultSlot   จำนวนช่อง = กล่องเกมสูงสุดที่ใส่ได้
+ * @param usedSlots   กล่องเกมที่ลงทะเบียนอยู่กับตู้ รวมใบที่ลูกค้าถืออยู่ · ไม่นับบัตรเหมา
+ * @param freeSlots   ใส่ได้อีกกี่กล่อง
  * @param usage       AVAILABLE = ว่าง ผูกได้ · BOUND = ผูกแล้ว · CLEARING = ไม่มีร้านผูกแล้วแต่กล่องของร้านเดิมยังอยู่
  *                    ร้านอื่นผูกไม่ได้จนกว่าจะเก็บออก (ร้านเดิมผูกกลับได้) · DISABLED = ทีมตู้ปิดไว้ ผูกและจองไม่ได้
  * @param boundShopId ร้านที่ผูกอยู่ · null ถ้าไม่มี
@@ -18,6 +21,8 @@ public record VaultUsageResponse(
     String vaultName,
     String vaultStatus,
     Integer vaultSlot,
+    int usedSlots,
+    int freeSlots,
     String description,
     String usage,
     String boundShopId,

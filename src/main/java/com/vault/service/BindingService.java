@@ -60,6 +60,7 @@ public class BindingService {
     private final BookingRepository bookingRepository;
     private final BookingService bookingService;
     private final VaultStatusService vaultStatusService;
+    private final VaultSlotService vaultSlotService;
     private final List<String> sessionItemIds;
 
     public BindingService(BindingRepository bindingRepository,
@@ -69,6 +70,7 @@ public class BindingService {
                           BookingRepository bookingRepository,
                           BookingService bookingService,
                           VaultStatusService vaultStatusService,
+                          VaultSlotService vaultSlotService,
                           @Value("${session.item-ids:}") List<String> sessionItemIds) {
         this.bindingRepository = bindingRepository;
         this.agentRepository = agentRepository;
@@ -77,6 +79,7 @@ public class BindingService {
         this.bookingRepository = bookingRepository;
         this.bookingService = bookingService;
         this.vaultStatusService = vaultStatusService;
+        this.vaultSlotService = vaultSlotService;
         this.sessionItemIds = sessionItemIds;
     }
 
@@ -321,7 +324,8 @@ public class BindingService {
                 : boundShopId != null ? "BOUND"
                 : leftovers(v.getVaultId()).isEmpty() ? "AVAILABLE" : "CLEARING";
         return new VaultUsageResponse(v.getVaultId(), v.getThingName(), v.getVaultName(), v.getVaultStatus(),
-                v.getVaultSlot(), v.getDescription(), usage, boundShopId,
+                v.getVaultSlot(), vaultSlotService.used(v.getVaultId()), vaultSlotService.free(v),
+                v.getDescription(), usage, boundShopId,
                 vaultStatusService.health(v.getVaultId()), v.getCreatedAt());
     }
 

@@ -139,6 +139,7 @@
                     <button class="btn-close" @click="showCreate = false"></button>
                 </div>
                 <form hx-post="/vault-items"
+                      hx-on::response-error="alert(event.detail.xhr.responseText)"
                       hx-on::after-request="if(event.detail.successful) { showCreate = false; window.location = '/vault-items'; }">
                     <div class="modal-body">
                         <div class="mb-3">
